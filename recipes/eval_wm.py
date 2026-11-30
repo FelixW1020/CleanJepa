@@ -124,7 +124,7 @@ def main() -> None:
 
     # Identify valid starting transitions with at least goal_offset remaining steps
     max_step_by_ep = {int(e): int(steps[ep_ids == e].max()) for e in np.unique(ep_ids)}
-    valid = np.nonzero([int(s) <= max_step_by_ep[int(e)] - preset["goal_offset"] - 1 for e, s in zip(ep_ids, steps)])[0]
+    valid = np.nonzero([int(s) <= max_step_by_ep[int(e)] - preset["goal_offset"] - 1 for e, s in zip(ep_ids, steps, strict=True)])[0]
     rng = np.random.default_rng(args.seed)
     chosen = np.sort(rng.choice(valid, size=args.num_eval, replace=False))
 

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CleanJepa Logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Minimalist rounded container (legible on both light & dark GitHub themes) -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+
+  <!-- Subtle latent grid dots (representation space) -->
+  <g fill="#475569" opacity="0.55">
+    <circle cx="34" cy="92" r="2.2"/>
+    <circle cx="54" cy="92" r="2.2"/>
+    <circle cx="74" cy="92" r="2.2"/>
+    <circle cx="94" cy="92" r="2.2"/>
+  </g>
+  <!-- Highlighted sparse active latent node on the grid -->
+  <circle cx="74" cy="92" r="3.4" fill="#38BDF8"/>
+
+  <!-- Predictive arc in latent space: s_t -> s_hat_{t+1} -->
+  <path d="M 40 58 C 52 30, 76 30, 88 58" fill="none" stroke="url(#arc)" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Context latent embedding (solid node) -->
+  <circle cx="38" cy="62" r="11" fill="#F8FAFC"/>
+
+  <!-- Predicted target latent embedding (concentric ring + core) -->
+  <circle cx="90" cy="62" r="11" fill="none" stroke="#38BDF8" stroke-width="4"/>
+  <circle cx="90" cy="62" r="3.8" fill="#F8FAFC"/>
+</svg>

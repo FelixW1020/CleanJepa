@@ -20,7 +20,7 @@ class EMAEncoder(nn.Module):
 
     @torch.no_grad()
     def update(self, online_encoder: nn.Module, momentum: float) -> None:
-        for p_t, p_o in zip(self.target.parameters(), online_encoder.parameters()):
+        for p_t, p_o in zip(self.target.parameters(), online_encoder.parameters(), strict=True):
             p_t.data.mul_(momentum).add_(p_o.data, alpha=1.0 - momentum)
 
     @staticmethod

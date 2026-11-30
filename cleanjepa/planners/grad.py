@@ -96,7 +96,7 @@ class GradientPlanner:
                 rollout_emb = rollout_emb.reshape(B, S, *rollout_emb.shape[1:])
                 costs = self.model.goal_cost(rollout_emb, goal_emb.unsqueeze(1))
         finally:
-            for p, flag in zip(self.model.parameters(), prev_flags):
+            for p, flag in zip(self.model.parameters(), prev_flags, strict=True):
                 p.requires_grad_(flag)
 
         best_idx = costs.argmin(dim=1)

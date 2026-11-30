@@ -1,56 +1,107 @@
-# CleanJepa
+<p align="center">
+  <img src="assets/logo.svg" width="108" height="108" alt="CleanJepa Logo" />
+</p>
 
-Clean, minimal, composable PyTorch implementations of **Joint-Embedding Predictive Architectures (JEPA)** and **latent world models** — inspired by [CleanRL](https://github.com/vwxyzjn/cleanrl) and [nanoGPT](https://github.com/karpathy/nanoGPT).
+<h1 align="center">CleanJepa</h1>
 
-- **Thin, zero-magic building blocks** (`cleanjepa/`): pure PyTorch encoders, predictors, anti-collapse regularizers, and latent-space planners — no Hydra/Lightning boilerplate.
-- **Readable single-file recipes** (`recipes/`): explicit PyTorch training loops you can read top-to-bottom in 10 minutes and hack directly for research.
-- **Composable JEPA axes**: mix and match representation granularity (`cls` vs `patches`), prediction head (`direct` vs `residual`), anti-collapse regularizer (`SIGReg`, `RDMReg`, `VICReg`, `EMA`), and temporal change regularizers (`HoyerChangeReg`).
+<p align="center">
+  <strong>Clean, minimal, composable PyTorch implementations of JEPA &amp; latent world models.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/HappyFox001/CleanJepa/actions/workflows/ci.yml">
+    <img src="https://github.com/HappyFox001/CleanJepa/actions/workflows/ci.yml/badge.svg" alt="CI" />
+  </a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/pytorch-2.1%2B-ee4c2c" alt="PyTorch 2.1+" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT" />
+  </a>
+</p>
+
+---
+
+**CleanJepa** brings the design philosophy of [CleanRL](https://github.com/vwxyzjn/cleanrl) and [nanoGPT](https://github.com/karpathy/nanoGPT) to **Joint-Embedding Predictive Architectures (JEPA)** and **latent world models**:
+
+- **Zero framework bloat**: Core `cleanjepa/` depends **only on `torch`** — no Hydra, no PyTorch Lightning, no hidden callback stacks.
+- **Composable building blocks**: Mix and match encoders (`ViT`, `VideoViT`, frozen `DINOv2`), representations (`cls` vs `patches`), predictors (`direct` vs `residual`), anti-collapse regularizers (`SIGReg`, `RDMReg`, `VICReg`, `EMA`, `HoyerChangeReg`), and planners (`CEM`, `MPPI`, `GradientPlanner`).
+- **Readable single-file recipes**: Every training script in `recipes/` exposes an explicit PyTorch loop (`loss.backward()`, `optimizer.step()`) that you can read top-to-bottom in 10 minutes and hack directly for research.
+
+---
+
+## Supported JEPA Matrix
+
+| Family / Variant | Representation | Predictor | Anti-Collapse / Change Reg | Recipe |
+|---|---|---|---|---|
+| **LeWM** *(LeWorldModel)* | CLS (`1` vector/frame) | Causal AdaLN (`direct`) | `SIGReg` | `recipes/train_wm.py --rep cls --reg sigreg` |
+| **LeWM + Hoyer** | CLS (`1` vector/frame) | Causal AdaLN (`direct`) | `SIGReg` + `HoyerChangeReg` | `recipes/train_wm.py --rep cls --reg sigreg --hoyer-weight 0.15` |
+| **LpWM** *(Sparse WM)* | CLS (non-negative ReLU) | Causal AdaLN (`direct`) | `RDMReg` | `recipes/train_wm.py --rep cls --reg rdmreg` |
+| **Token-JEPA** | Patch tokens (`N` tokens/frame) | Block-Causal (`residual` / `direct`) | `SIGReg (framemean / per_position)` | `recipes/train_wm.py --rep patches --head residual --reg sigreg` |
+| **DINO-WM** | Frozen DINOv2 patches | Block-Causal (`direct`) | Frozen backbone (`SIGReg` optional) | `recipes/train_wm.py --encoder dinov2 --rep patches` |
+| **I-JEPA** | Masked 2D patches | Masked ViT predictor | Cosine `EMAEncoder` | `recipes/train_ijepa.py` |
+| **V-JEPA** | 3D spatiotemporal tubelets | 3D block-masked predictor | Cosine `EMAEncoder` | `recipes/train_vjepa.py` |
+
+---
 
 ## Installation
 
 ```bash
+git clone https://github.com/HappyFox001/CleanJepa.git
+cd CleanJepa
+
+# Core package (PyTorch only)
 pip install -e .
 
-# Optional extras for HDF5 world-model datasets (LeWM / stable-worldmodel format)
+# Optional: HDF5 world-model datasets (LeWM / stable-worldmodel *_c1.h5 format)
 pip install -e ".[wm]"
 
-# Development & testing
+# Optional: dev tools (pytest, ruff)
 pip install -e ".[dev]"
 ```
 
+---
+
 ## Quickstart
 
-Run an instant zero-download smoke test on synthetic trajectories:
+### 1. Instant smoke test (no dataset download required)
 
 ```bash
 python recipes/train_wm.py --synthetic --epochs 2
 ```
 
-Train standard world-model variants on LeWM-compatible HDF5 datasets (`*_c1.h5`):
+### 2. Train world models on LeWM-compatible HDF5 datasets
 
 ```bash
-# 1. LeWM (CLS + direct prediction + SIGReg)
+# Original LeWM (CLS + SIGReg)
 python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg
 
-# 2. LeWM + Scale-Invariant Block-Sparse Change Regularization (Hoyer L1/L2)
+# LeWM + Scale-Invariant Block-Sparse Change Regularization (Hoyer L1/L2)
 python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg --hoyer-weight 0.15
 
-# 3. LpWM-style non-negative sparse world model (RDMReg)
+# LpWM-style non-negative sparse world model (RDMReg)
 python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --reg rdmreg
 
-# 4. Patch-Token Residual World Model with frame-mean SIGReg
+# Patch-token residual world model with frame-mean SIGReg
 python recipes/train_wm.py --data /path/to/tworoom_c1.h5 --rep patches --head residual --reg sigreg --sigreg-token-mode framemean
 
-# 5. DINO-WM mode (frozen DINOv2 encoder + patch-token predictor)
-python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --head direct --reg sigreg
+# DINO-WM (frozen DINOv2 encoder + patch predictor)
+python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --head direct
+```
 
-# 6. Minimal Image-JEPA (I-JEPA) & Video-JEPA (V-JEPA, 3D spatiotemporal masking)
+### 3. Train I-JEPA & V-JEPA
+
+```bash
 python recipes/train_ijepa.py
 python recipes/train_vjepa.py
+```
 
-# 7. Zero-shot planning evaluation (CEM / MPPI / Gradient planner)
+### 4. Evaluate with CEM / MPPI / Gradient Planner
+
+```bash
 python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --dataset pusht_c1 --planner cem
 ```
+
+---
 
 ## Composable Python API
 
@@ -64,7 +115,7 @@ wm = JEPAWorldModel(encoder, action_dim=10, embed_dim=192, representation="cls",
 sigreg = SIGReg()
 hoyer = HoyerChangeReg(num_blocks=16)
 
-# Forward pass: pixels (B, T, C, H, W), actions (B, T, A)
+# pixels: (B, T, C, H, W), actions: (B, T, A)
 emb = wm.encode_pixels(pixels)
 act_emb = wm.encode_actions(actions)
 pred = wm.predict(emb[:, :3], act_emb[:, :3])
@@ -73,38 +124,68 @@ loss_pred = (pred - emb[:, 1:]).pow(2).mean()
 loss_sig = sigreg(emb)
 loss_hoyer, stats = hoyer(emb[:, 1:] - emb[:, :3])
 loss = loss_pred + 0.09 * loss_sig + 0.15 * loss_hoyer
+
+# Zero-shot latent planning (also available: MPPISolver, GradientPlanner)
+planner = CEMSolver(wm, horizon=5, num_samples=300, topk=30, n_steps=30)
 ```
+
+---
+
+## Key Implementation Details
+
+A few subtle details that make or break JEPA world models (baked directly into `cleanjepa/`):
+
+1. **Never pool `(B * N)` in token-level `SIGReg`**: When using spatial patch tokens `(B, T, N, D)`, pooling batch and spatial positions together allows the encoder to satisfy the Gaussian test using static background textures across positions while collapsing across images. `SIGReg` enforces spread strictly across the batch axis `B` (`token_mode="framemean"` or `"per_position"`).
+2. **Scale-invariant temporal sparsity (`HoyerChangeReg`)**: Penalizing raw $\|\Delta s\|_2^2$ or $\|\Delta s\|_1$ induces slow-feature collapse ($\Delta s \to 0$). The normalized Hoyer ratio $\sum_k \|\Delta s_k\|_2 / \|\Delta s\|_2$ is strictly invariant to overall scaling $\Delta s \mapsto \alpha \Delta s$, breaking SIGReg's $O(D)$ rotational symmetry without suppressing action sensitivity.
+3. **Projector BatchNorm before `SIGReg`**: A ViT's final `LayerNorm` constrains token norms and interferes with isotropic Gaussian matching; `MLPProjector` uses `BatchNorm1d` in the hidden layer with an unconstrained linear output.
+
+---
 
 ## Repository Structure
 
 ```text
-cleanjepa/
-├── models/
-│   ├── vit.py           # Pure-PyTorch ViT encoder (CLS & spatial patch tokens + masking)
-│   ├── video_vit.py     # 3D tubelet VideoViTEncoder for V-JEPA
-│   ├── dinov2.py        # Frozen DINOv2 encoder wrapper for DINO-WM
-│   ├── predictor.py     # AdaLN-zero ARPredictor (CLS) & block-causal TokenPredictor (patches)
-│   └── jepa.py          # Composable JEPAWorldModel (encode / predict / rollout / goal_cost)
-├── regularizers/
-│   ├── sigreg.py        # SIGReg (LeJEPA / LeWM) with framemean & per_position token modes
-│   ├── rdmreg.py        # RDMReg (Rectified LpJEPA / LpWM non-negative sparse matching)
-│   ├── vicreg.py        # VICReg (variance + covariance)
-│   ├── hoyer.py         # Scale-invariant Hoyer (L1/L2) block-sparse temporal change reg
-│   └── ema.py           # Cosine-scheduled EMA target encoder (I-JEPA / V-JEPA)
-├── planners/
-│   ├── cem.py           # Batched Cross-Entropy Method (CEM) latent MPC planner
-│   ├── mppi.py          # Batched Model Predictive Path Integral (MPPI) planner
-│   └── grad.py          # Differentiable gradient-based latent planner
-└── data/
-    └── trajectory.py    # LeWM-compatible HDF5 trajectory dataset + synthetic smoke dataset
-
-recipes/
-├── train_wm.py          # Composable JEPA World Model training script (LeWM / LpWM / DINO-WM / Token-WM)
-├── eval_wm.py           # Unified zero-shot planning eval (CEM / MPPI / Grad) + Markdown/JSON benchmark row
-├── train_ijepa.py       # Minimal I-JEPA training script
-└── train_vjepa.py       # Minimal V-JEPA training script (3D spatiotemporal block masking)
+CleanJepa/
+├── assets/
+│   └── logo.svg             # Minimalist geometric logo
+├── cleanjepa/
+│   ├── models/
+│   │   ├── vit.py           # Pure-PyTorch ViT encoder (CLS / patches + masking)
+│   │   ├── video_vit.py     # 3D tubelet VideoViTEncoder for V-JEPA
+│   │   ├── dinov2.py        # Frozen DINOv2 encoder wrapper for DINO-WM
+│   │   ├── predictor.py     # AdaLN-zero ARPredictor (CLS) & TokenPredictor (patches)
+│   │   └── jepa.py          # Composable JEPAWorldModel
+│   ├── regularizers/
+│   │   ├── sigreg.py        # SIGReg (LeJEPA / LeWM)
+│   │   ├── rdmreg.py        # RDMReg (Rectified LpJEPA / LpWM)
+│   │   ├── vicreg.py        # VICReg (variance + covariance)
+│   │   ├── hoyer.py         # Scale-invariant Hoyer block-sparse temporal change reg
+│   │   └── ema.py           # Cosine-scheduled EMA target encoder
+│   ├── planners/
+│   │   ├── cem.py           # Batched Cross-Entropy Method (CEM) planner
+│   │   ├── mppi.py          # Batched MPPI planner
+│   │   └── grad.py          # Differentiable gradient-based latent planner
+│   └── data/
+│       └── trajectory.py    # HDF5 trajectory dataset + synthetic smoke dataset
+├── recipes/
+│   ├── train_wm.py          # Composable JEPA World Model training script
+│   ├── eval_wm.py           # Unified zero-shot planning evaluation script
+│   ├── train_ijepa.py       # Minimal I-JEPA training script
+│   └── train_vjepa.py       # Minimal V-JEPA training script
+└── tests/
+    └── test_cleanjepa.py    # Fast CPU unit tests for all modules
 ```
+
+---
+
+## Development & Contributing
+
+```bash
+ruff check .
+pytest -v
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines. Contributions adding clean reference recipes, regularizers, planners, or reproducible benchmark numbers are welcome!
 
 ## License
 
-MIT
+[MIT](LICENSE)
