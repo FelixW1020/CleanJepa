@@ -3,12 +3,14 @@
 from cleanjepa.models import (
     ActionEmbedder,
     ARPredictor,
+    FrozenDINOv2Encoder,
     JEPAWorldModel,
     MLPProjector,
     TokenPredictor,
+    VideoViTEncoder,
     ViTEncoder,
 )
-from cleanjepa.planners import CEMSolver
+from cleanjepa.planners import CEMSolver, GradientPlanner, MPPISolver
 from cleanjepa.regularizers import (
     EMAEncoder,
     HoyerChangeReg,
@@ -24,12 +26,16 @@ __all__ = [
     "ARPredictor",
     "CEMSolver",
     "EMAEncoder",
+    "FrozenDINOv2Encoder",
+    "GradientPlanner",
     "HoyerChangeReg",
     "JEPAWorldModel",
     "MLPProjector",
+    "MPPISolver",
     "RDMReg",
     "SIGReg",
     "TokenPredictor",
     "VICReg",
+    "VideoViTEncoder",
     "ViTEncoder",
 ]

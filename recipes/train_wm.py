@@ -34,6 +34,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from cleanjepa import (
+    FrozenDINOv2Encoder,
     HoyerChangeReg,
     JEPAWorldModel,
     RDMReg,
@@ -54,6 +55,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--history-size", type=int, default=3)
     p.add_argument("--frameskip", type=int, default=5)
     # Architecture / composition
+    p.add_argument("--encoder", choices=["vit", "dinov2"], default="vit", help="Trainable ViT or frozen DINOv2 (DINO-WM).")
+    p.add_argument("--dinov2-model", type=str, default="dinov2_vits14")
     p.add_argument("--rep", choices=["cls", "patches"], default="cls")
     p.add_argument("--pool", type=int, default=2, help="Spatial avg-pool factor when --rep patches.")
     p.add_argument("--head", choices=["direct", "residual"], default="direct")
@@ -113,13 +116,16 @@ def main() -> None:
         pin_memory=(device.type == "cuda"),
     )
 
-    encoder = ViTEncoder(
-        img_size=img_size,
-        patch_size=patch_size,
-        embed_dim=args.embed_dim,
-        depth=args.enc_depth,
-        heads=args.enc_heads,
-    )
+    if args.encoder == "dinov2":
+        encoder = FrozenDINOv2Encoder(model_name=args.dinov2_model, img_size=img_size)
+    else:
+        encoder = ViTEncoder(
+            img_size=img_size,
+            patch_size=patch_size,
+            embed_dim=args.embed_dim,
+            depth=args.enc_depth,
+            heads=args.enc_heads,
+        )
     model = JEPAWorldModel(
         encoder=encoder,
         action_dim=action_dim,
@@ -142,7 +148,8 @@ def main() -> None:
 
     hoyer_fn = HoyerChangeReg(num_blocks=args.hoyer_blocks).to(device) if args.hoyer_weight > 0 else None
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=args.weight_decay)
     total_steps = args.epochs * len(loader)
     warmup_steps = max(1, total_steps // 20)
 

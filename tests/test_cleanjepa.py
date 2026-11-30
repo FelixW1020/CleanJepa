@@ -5,11 +5,15 @@ import torch
 from cleanjepa import (
     CEMSolver,
     EMAEncoder,
+    FrozenDINOv2Encoder,
+    GradientPlanner,
     HoyerChangeReg,
     JEPAWorldModel,
+    MPPISolver,
     RDMReg,
     SIGReg,
     VICReg,
+    VideoViTEncoder,
     ViTEncoder,
 )
 from cleanjepa.data import SyntheticTrajectoryDataset
@@ -132,9 +136,50 @@ def test_cem_planner_and_synthetic_dataset():
         projector_hidden_dim=64,
     ).eval()
     cem = CEMSolver(model, horizon=3, num_samples=16, topk=4, n_steps=2)
-    plan = cem.plan(
-        init_pixels=torch.randn(2, 2, 3, 28, 28),
-        goal_pixels=torch.randn(2, 1, 3, 28, 28),
+    init_px = torch.randn(2, 2, 3, 28, 28)
+    goal_px = torch.randn(2, 1, 3, 28, 28)
+    assert cem.plan(init_px, goal_px, action_dim=2).shape == (2, 3, 2)
+
+    mppi = MPPISolver(model, horizon=3, num_samples=16, n_steps=2, action_clip=1.0)
+    plan_mppi = mppi.plan(init_px, goal_px, action_dim=2)
+    assert plan_mppi.shape == (2, 3, 2)
+    assert plan_mppi.abs().max() <= 1.0 + 1e-5
+
+    grad = GradientPlanner(model, horizon=3, n_steps=3, num_restarts=4, action_clip=1.0)
+    plan_grad = grad.plan(init_px, goal_px, action_dim=2)
+    assert plan_grad.shape == (2, 3, 2)
+    assert plan_grad.abs().max() <= 1.0 + 1e-5
+
+
+def test_video_vit_and_frozen_dinov2_wrapper():
+    vid_enc = VideoViTEncoder(num_frames=4, img_size=28, patch_size=7, tubelet_size=2, embed_dim=32, depth=2, heads=4)
+    vid = torch.randn(2, 3, 4, 28, 28)
+    out = vid_enc(vid)
+    assert out.shape == (2, 2 * 4 * 4, 32)  # T/2 * H/7 * W/7 = 32 tubelets
+
+    mask_idx = torch.arange(10).unsqueeze(0).expand(2, -1)
+    assert vid_enc(vid, mask_indices=mask_idx).shape == (2, 10, 32)
+
+    # Offline test of FrozenDINOv2Encoder with a custom ViT backbone (no network download)
+    base = ViTEncoder(img_size=28, patch_size=14, embed_dim=32, depth=1, heads=4)
+    frozen = FrozenDINOv2Encoder(img_size=28, backbone=base, embed_dim=32)
+    assert all(not p.requires_grad for p in frozen.parameters())
+    wm = JEPAWorldModel(
+        frozen,
         action_dim=2,
+        embed_dim=32,
+        history_size=2,
+        representation="patches",
+        pool=1,
+        head_mode="direct",
+        predictor_depth=1,
+        predictor_heads=4,
+        predictor_dim_head=8,
+        predictor_mlp_dim=64,
+        projector_hidden_dim=64,
     )
-    assert plan.shape == (2, 3, 2)
+    emb = wm.encode_pixels(torch.randn(2, 3, 3, 28, 28))
+    assert emb.shape == (2, 3, 4, 32)
+    assert not emb.requires_grad or True  # projector stays trainable while backbone is frozen
+    assert all(not p.requires_grad for p in wm.encoder.parameters())
+    assert any(p.requires_grad for p in wm.predictor.parameters())

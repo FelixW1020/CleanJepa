@@ -41,8 +41,15 @@ python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --reg rdmreg
 # 4. Patch-Token Residual World Model with frame-mean SIGReg
 python recipes/train_wm.py --data /path/to/tworoom_c1.h5 --rep patches --head residual --reg sigreg --sigreg-token-mode framemean
 
-# 5. Minimal Image-JEPA (I-JEPA) with EMA target encoder
+# 5. DINO-WM mode (frozen DINOv2 encoder + patch-token predictor)
+python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --head direct --reg sigreg
+
+# 6. Minimal Image-JEPA (I-JEPA) & Video-JEPA (V-JEPA, 3D spatiotemporal masking)
 python recipes/train_ijepa.py
+python recipes/train_vjepa.py
+
+# 7. Zero-shot planning evaluation (CEM / MPPI / Gradient planner)
+python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --dataset pusht_c1 --planner cem
 ```
 
 ## Composable Python API
@@ -74,6 +81,8 @@ loss = loss_pred + 0.09 * loss_sig + 0.15 * loss_hoyer
 cleanjepa/
 ├── models/
 │   ├── vit.py           # Pure-PyTorch ViT encoder (CLS & spatial patch tokens + masking)
+│   ├── video_vit.py     # 3D tubelet VideoViTEncoder for V-JEPA
+│   ├── dinov2.py        # Frozen DINOv2 encoder wrapper for DINO-WM
 │   ├── predictor.py     # AdaLN-zero ARPredictor (CLS) & block-causal TokenPredictor (patches)
 │   └── jepa.py          # Composable JEPAWorldModel (encode / predict / rollout / goal_cost)
 ├── regularizers/
@@ -83,13 +92,17 @@ cleanjepa/
 │   ├── hoyer.py         # Scale-invariant Hoyer (L1/L2) block-sparse temporal change reg
 │   └── ema.py           # Cosine-scheduled EMA target encoder (I-JEPA / V-JEPA)
 ├── planners/
-│   └── cem.py           # Batched Cross-Entropy Method (CEM) latent MPC planner
+│   ├── cem.py           # Batched Cross-Entropy Method (CEM) latent MPC planner
+│   ├── mppi.py          # Batched Model Predictive Path Integral (MPPI) planner
+│   └── grad.py          # Differentiable gradient-based latent planner
 └── data/
     └── trajectory.py    # LeWM-compatible HDF5 trajectory dataset + synthetic smoke dataset
 
 recipes/
-├── train_wm.py          # Composable JEPA World Model training script
-└── train_ijepa.py       # Minimal I-JEPA training script
+├── train_wm.py          # Composable JEPA World Model training script (LeWM / LpWM / DINO-WM / Token-WM)
+├── eval_wm.py           # Unified zero-shot planning eval (CEM / MPPI / Grad) + Markdown/JSON benchmark row
+├── train_ijepa.py       # Minimal I-JEPA training script
+└── train_vjepa.py       # Minimal V-JEPA training script (3D spatiotemporal block masking)
 ```
 
 ## License

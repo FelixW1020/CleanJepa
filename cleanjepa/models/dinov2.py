@@ -1,0 +1,97 @@
+"""Frozen DINOv2 encoder wrapper for DINO-WM style world models.
+
+Matches the `ViTEncoder` interface (`embed_dim`, `grid_size`, `forward(pixels, return_tokens, pool)`)
+so it plugs directly into `JEPAWorldModel` with zero architecture changes.
+"""
+
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+DINOV2_DIMS = {
+    "dinov2_vits14": 384,
+    "dinov2_vitb14": 768,
+    "dinov2_vitl14": 1024,
+    "dinov2_vitg14": 1536,
+}
+
+
+class FrozenDINOv2Encoder(nn.Module):
+    """Frozen DINOv2 visual backbone exposing CLS or spatial patch tokens.
+
+    Args:
+        model_name: TorchHub model name in `facebookresearch/dinov2`
+            ("dinov2_vits14", "dinov2_vitb14", "dinov2_vitl14", "dinov2_vitg14").
+        img_size: Input image size (must be divisible by 14).
+        backbone: Optional pre-loaded backbone module (useful for offline loading or testing).
+        embed_dim: Optional explicit embedding dim when passing a custom `backbone`.
+    """
+
+    def __init__(
+        self,
+        model_name: str = "dinov2_vits14",
+        img_size: int = 224,
+        backbone: nn.Module | None = None,
+        embed_dim: int | None = None,
+    ):
+        super().__init__()
+        if img_size % 14 != 0:
+            raise ValueError(f"img_size {img_size} must be divisible by DINOv2 patch size 14")
+
+        self.model_name = model_name
+        self.img_size = img_size
+        self.patch_size = 14
+        self.grid_size = img_size // 14
+
+        if backbone is not None:
+            self.backbone = backbone
+            self.embed_dim = embed_dim or getattr(backbone, "embed_dim", DINOV2_DIMS.get(model_name, 384))
+        else:
+            if model_name not in DINOV2_DIMS:
+                raise ValueError(f"Unknown DINOv2 model_name={model_name!r}; expected one of {tuple(DINOV2_DIMS)}")
+            self.backbone = torch.hub.load("facebookresearch/dinov2", model_name)
+            self.embed_dim = DINOV2_DIMS[model_name]
+
+        self.backbone.eval()
+        for p in self.backbone.parameters():
+            p.requires_grad_(False)
+
+    def train(self, mode: bool = True):
+        # Always keep the frozen backbone in eval mode (no dropout / BN drift).
+        super().train(mode)
+        self.backbone.eval()
+        return self
+
+    @torch.no_grad()
+    def forward(
+        self,
+        pixels: torch.Tensor,
+        return_tokens: str = "patches",
+        pool: int = 1,
+    ) -> torch.Tensor:
+        """Encode images (B, C, H, W) -> (B, D) for cls or (B, N, D) for patches."""
+        if hasattr(self.backbone, "forward_features"):
+            feats = self.backbone.forward_features(pixels)
+            if return_tokens == "cls":
+                return feats["x_norm_clstoken"]
+            tok = feats["x_norm_patchtokens"]
+        else:
+            # Generic fallback for custom ViT backbones
+            out = self.backbone(pixels, return_tokens=return_tokens, pool=1)
+            if return_tokens == "cls":
+                return out
+            tok = out
+
+        if return_tokens != "patches":
+            raise ValueError(f"Unsupported return_tokens={return_tokens!r} for FrozenDINOv2Encoder")
+
+        if pool > 1:
+            B, N, D = tok.shape
+            g = int(math.isqrt(N))
+            tok = tok.transpose(1, 2).reshape(B, D, g, g)
+            tok = F.avg_pool2d(tok, kernel_size=pool, stride=pool).flatten(2).transpose(1, 2)
+        return tok
