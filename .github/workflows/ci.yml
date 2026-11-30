@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyTorch (CPU) and CleanJepa
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check .
+
+      - name: Run unit tests
+        run: pytest -v
+
+      - name: Smoke test training recipes
+        run: |
+          python recipes/train_wm.py --synthetic --epochs 1 --batch-size 16 --embed-dim 32 --enc-depth 2 --enc-heads 4 --pred-depth 2 --pred-heads 4 --hoyer-weight 0.15 --hoyer-blocks 8 --log-every 8
+          python recipes/train_ijepa.py --epochs 1 --batch-size 32 --embed-dim 32 --heads 4

@@ -1,0 +1,140 @@
+"""CPU smoke tests for every CleanJepa module, regularizer, planner, and training step."""
+
+import torch
+
+from cleanjepa import (
+    CEMSolver,
+    EMAEncoder,
+    HoyerChangeReg,
+    JEPAWorldModel,
+    RDMReg,
+    SIGReg,
+    VICReg,
+    ViTEncoder,
+)
+from cleanjepa.data import SyntheticTrajectoryDataset
+
+
+def _tiny_encoder():
+    return ViTEncoder(img_size=28, patch_size=7, embed_dim=32, depth=2, heads=4)
+
+
+def test_cls_world_model_sigreg_and_hoyer():
+    enc = _tiny_encoder()
+    model = JEPAWorldModel(
+        enc,
+        action_dim=4,
+        embed_dim=32,
+        history_size=3,
+        representation="cls",
+        head_mode="direct",
+        predictor_depth=2,
+        predictor_heads=4,
+        predictor_dim_head=8,
+        predictor_mlp_dim=64,
+        projector_hidden_dim=64,
+    )
+    pixels = torch.randn(8, 4, 3, 28, 28)
+    actions = torch.randn(8, 4, 4)
+
+    emb = model.encode_pixels(pixels)
+    assert emb.shape == (8, 4, 32)
+    act = model.encode_actions(actions)
+    pred = model.predict(emb[:, :3], act[:, :3])
+    assert pred.shape == (8, 3, 32)
+
+    sigreg = SIGReg(num_proj=32)
+    hoyer = HoyerChangeReg(num_blocks=8)
+    loss_pred = (pred - emb[:, 1:]).pow(2).mean()
+    loss_sig = sigreg(emb)
+    loss_hoyer, stats = hoyer(emb[:, 1:] - emb[:, :3])
+
+    # Scale invariance check on Hoyer
+    loss_hoyer_scaled, _ = hoyer((emb[:, 1:] - emb[:, :3]) * 10.0)
+    assert torch.allclose(loss_hoyer, loss_hoyer_scaled, atol=1e-4)
+    assert 1.0 <= stats["hoyer_eff_blocks"].item() <= 8.0
+
+    total = loss_pred + 0.09 * loss_sig + 0.15 * loss_hoyer
+    total.backward()
+    assert enc.patch_embed.weight.grad is not None
+
+
+def test_patch_world_model_residual_and_framemean_sigreg():
+    enc = _tiny_encoder()
+    model = JEPAWorldModel(
+        enc,
+        action_dim=2,
+        embed_dim=32,
+        history_size=2,
+        representation="patches",
+        pool=2,
+        head_mode="residual",
+        predictor_depth=2,
+        predictor_heads=4,
+        predictor_dim_head=8,
+        predictor_mlp_dim=64,
+        projector_hidden_dim=64,
+    )
+    pixels = torch.randn(6, 3, 3, 28, 28)
+    actions = torch.randn(6, 3, 2)
+
+    emb = model.encode_pixels(pixels)
+    assert emb.shape == (6, 3, 4, 32)  # 4x4 grid pooled by 2 -> 2x2 = 4 tokens
+    pred = model.predict(emb[:, :2], model.encode_actions(actions[:, :2]))
+    assert pred.shape == (6, 2, 4, 32)
+
+    for mode in ("framemean", "per_position"):
+        loss_sig = SIGReg(num_proj=32, token_mode=mode)(emb)
+        assert loss_sig.ndim == 0 and torch.isfinite(loss_sig)
+
+    hoyer_tok, stats = HoyerChangeReg()(emb[:, 1:] - emb[:, :2])
+    assert 1.0 <= stats["hoyer_eff_blocks"].item() <= 4.0
+    (pred.pow(2).mean() + hoyer_tok).backward()
+
+
+def test_rdmreg_vicreg_and_ema():
+    emb = torch.relu(torch.randn(16, 4, 32, requires_grad=True))
+    rdm_loss, rdm_stats = RDMReg(num_proj=32)(emb)
+    assert torch.isfinite(rdm_loss)
+    assert 0.0 <= rdm_stats["rdm_active_frac"].item() <= 1.0
+
+    vic_loss, vic_stats = VICReg()(emb)
+    assert torch.isfinite(vic_loss)
+    assert "vicreg_std" in vic_stats and "vicreg_cov" in vic_stats
+    (rdm_loss + vic_loss).backward()
+
+    enc = _tiny_encoder()
+    ema = EMAEncoder(enc)
+    before = ema.target.cls_token.detach().clone()
+    with torch.no_grad():
+        enc.cls_token.add_(1.0)
+    ema.update(enc, momentum=0.9)
+    assert torch.allclose(ema.target.cls_token, before + 0.1, atol=1e-5)
+
+
+def test_cem_planner_and_synthetic_dataset():
+    ds = SyntheticTrajectoryDataset(num_samples=8, num_steps=4, img_size=28, action_dim=2)
+    sample = ds[0]
+    assert sample["pixels"].shape == (4, 3, 28, 28)
+    assert sample["action"].shape == (4, 2)
+
+    enc = _tiny_encoder()
+    model = JEPAWorldModel(
+        enc,
+        action_dim=2,
+        embed_dim=32,
+        history_size=2,
+        representation="cls",
+        predictor_depth=1,
+        predictor_heads=4,
+        predictor_dim_head=8,
+        predictor_mlp_dim=64,
+        projector_hidden_dim=64,
+    ).eval()
+    cem = CEMSolver(model, horizon=3, num_samples=16, topk=4, n_steps=2)
+    plan = cem.plan(
+        init_pixels=torch.randn(2, 2, 3, 28, 28),
+        goal_pixels=torch.randn(2, 1, 3, 28, 28),
+        action_dim=2,
+    )
+    assert plan.shape == (2, 3, 2)

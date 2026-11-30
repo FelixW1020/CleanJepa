@@ -1,0 +1,158 @@
+"""Autoregressive latent predictors (CLS & patch-token) with AdaLN-zero action conditioning."""
+
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+
+def _modulate(x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    return x * (1.0 + scale) + shift
+
+
+class MLPProjector(nn.Module):
+    """Two-layer MLP projector with BatchNorm1d (prevents LayerNorm from blocking SIGReg)."""
+
+    def __init__(self, input_dim: int, output_dim: int, hidden_dim: int = 2048, relu_out: bool = False):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.BatchNorm1d(hidden_dim),
+            nn.SiLU(),
+            nn.Linear(hidden_dim, output_dim),
+        )
+        self.relu_out = relu_out
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        orig_shape = x.shape[:-1]
+        y = self.net(x.reshape(-1, x.size(-1))).reshape(*orig_shape, -1)
+        return F.relu(y) if self.relu_out else y
+
+
+class ActionEmbedder(nn.Module):
+    """Maps continuous action vectors to predictor conditioning embeddings."""
+
+    def __init__(self, action_dim: int, embed_dim: int):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(action_dim, embed_dim),
+            nn.SiLU(),
+            nn.Linear(embed_dim, embed_dim),
+        )
+
+    def forward(self, action: torch.Tensor) -> torch.Tensor:
+        return self.net(action)
+
+
+class AdaLNBlock(nn.Module):
+    """Transformer block with AdaLN-zero conditioning and optional custom attention mask."""
+
+    def __init__(self, dim: int, heads: int = 8, dim_head: int = 64, mlp_dim: int = 2048, dropout: float = 0.1):
+        super().__init__()
+        inner = heads * dim_head
+        self.heads = heads
+        self.dim_head = dim_head
+        self.dropout = dropout
+
+        self.norm1 = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
+        self.attn_norm = nn.LayerNorm(dim)
+        self.to_qkv = nn.Linear(dim, inner * 3, bias=False)
+        self.to_out = nn.Sequential(nn.Linear(inner, dim), nn.Dropout(dropout))
+
+        self.norm2 = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
+        self.mlp = nn.Sequential(
+            nn.LayerNorm(dim),
+            nn.Linear(dim, mlp_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(mlp_dim, dim),
+            nn.Dropout(dropout),
+        )
+
+        self.ada = nn.Sequential(nn.SiLU(), nn.Linear(dim, 6 * dim, bias=True))
+        nn.init.zeros_(self.ada[-1].weight)
+        nn.init.zeros_(self.ada[-1].bias)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cond: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+        is_causal: bool = False,
+    ) -> torch.Tensor:
+        B, L, _ = x.shape
+        sm, cm, gm, sf, cf, gf = self.ada(cond).chunk(6, dim=-1)
+
+        h = self.attn_norm(_modulate(self.norm1(x), sm, cm))
+        q, k, v = self.to_qkv(h).chunk(3, dim=-1)
+        q = q.reshape(B, L, self.heads, self.dim_head).transpose(1, 2)
+        k = k.reshape(B, L, self.heads, self.dim_head).transpose(1, 2)
+        v = v.reshape(B, L, self.heads, self.dim_head).transpose(1, 2)
+        drop = self.dropout if self.training else 0.0
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=drop, is_causal=is_causal)
+        x = x + gm * self.to_out(out.transpose(1, 2).reshape(B, L, -1))
+
+        x = x + gf * self.mlp(_modulate(self.norm2(x), sf, cf))
+        return x
+
+
+class ARPredictor(nn.Module):
+    """Causal autoregressive predictor for CLS embeddings: (B, T, D), (B, T, D) -> (B, T, D)."""
+
+    def __init__(
+        self,
+        num_frames: int = 3,
+        embed_dim: int = 192,
+        depth: int = 6,
+        heads: int = 16,
+        dim_head: int = 64,
+        mlp_dim: int = 2048,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.frame_pos = nn.Parameter(torch.randn(1, num_frames, embed_dim) * 0.02)
+        self.layers = nn.ModuleList(
+            [AdaLNBlock(embed_dim, heads, dim_head, mlp_dim, dropout) for _ in range(depth)]
+        )
+        self.norm = nn.LayerNorm(embed_dim)
+
+    def forward(self, x: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+        T = x.size(1)
+        h = x + self.frame_pos[:, :T]
+        for blk in self.layers:
+            h = blk(h, cond, is_causal=True)
+        return self.norm(h)
+
+
+class TokenPredictor(nn.Module):
+    """Block-causal autoregressive predictor for patch tokens: (B, T, N, D), (B, T, D) -> (B, T, N, D)."""
+
+    def __init__(
+        self,
+        num_frames: int = 3,
+        num_tokens: int = 64,
+        embed_dim: int = 192,
+        depth: int = 6,
+        heads: int = 16,
+        dim_head: int = 64,
+        mlp_dim: int = 2048,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.frame_pos = nn.Parameter(torch.randn(1, num_frames, 1, embed_dim) * 0.02)
+        self.token_pos = nn.Parameter(torch.randn(1, 1, num_tokens, embed_dim) * 0.02)
+        self.layers = nn.ModuleList(
+            [AdaLNBlock(embed_dim, heads, dim_head, mlp_dim, dropout) for _ in range(depth)]
+        )
+        self.norm = nn.LayerNorm(embed_dim)
+
+    def forward(self, x: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+        B, T, N, D = x.shape
+        h = (x + self.frame_pos[:, :T] + self.token_pos).reshape(B, T * N, D)
+        c = cond.unsqueeze(2).expand(-1, -1, N, -1).reshape(B, T * N, D)
+        frame_ids = torch.arange(T, device=x.device).repeat_interleave(N)
+        mask = frame_ids[:, None] >= frame_ids[None, :]
+        for blk in self.layers:
+            h = blk(h, c, attn_mask=mask, is_causal=False)
+        return self.norm(h).reshape(B, T, N, D)

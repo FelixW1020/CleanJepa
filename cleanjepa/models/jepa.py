@@ -1,0 +1,144 @@
+"""Composable JEPA World Model supporting CLS/patch tokens and direct/residual prediction heads."""
+
+from __future__ import annotations
+
+import torch
+from torch import nn
+
+from cleanjepa.models.predictor import ActionEmbedder, ARPredictor, MLPProjector, TokenPredictor
+from cleanjepa.models.vit import ViTEncoder
+
+
+class JEPAWorldModel(nn.Module):
+    """Unified JEPA World Model with clean encode / predict / rollout / cost API.
+
+    Args:
+        encoder: ViTEncoder (or any image encoder accepting pixels, return_tokens, pool).
+        action_dim: Raw action dimensionality (e.g. frameskip * env_action_dim).
+        embed_dim: Latent embedding dimension.
+        history_size: Number of context frames for autoregressive prediction.
+        representation: "cls" (1 vector/frame, LeWM) or "patches" (N spatial tokens/frame).
+        pool: Spatial pooling factor when representation == "patches".
+        head_mode: "direct" (s_hat = pred_proj(h)) or "residual" (s_hat = s_t + head_d(h)).
+        relu_out: Apply ReLU at projector/predictor output (for non-negative LpWM / RDMReg).
+        predictor_depth: Number of AdaLN Transformer blocks in predictor.
+        predictor_heads: Number of attention heads in predictor.
+        predictor_dim_head: Per-head dimension in predictor.
+        predictor_mlp_dim: FFN width in predictor.
+        projector_hidden_dim: Hidden dimension of projector MLPs.
+        dropout: Predictor dropout.
+    """
+
+    def __init__(
+        self,
+        encoder: ViTEncoder,
+        action_dim: int,
+        embed_dim: int = 192,
+        history_size: int = 3,
+        representation: str = "cls",
+        pool: int = 2,
+        head_mode: str = "direct",
+        relu_out: bool = False,
+        predictor_depth: int = 6,
+        predictor_heads: int = 16,
+        predictor_dim_head: int = 64,
+        predictor_mlp_dim: int = 2048,
+        projector_hidden_dim: int = 2048,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        if representation not in ("cls", "patches"):
+            raise ValueError(f"Unsupported representation={representation!r}")
+        if head_mode not in ("direct", "residual"):
+            raise ValueError(f"Unsupported head_mode={head_mode!r}")
+
+        self.encoder = encoder
+        self.representation = representation
+        self.pool = pool
+        self.head_mode = head_mode
+        self.history_size = history_size
+        self.embed_dim = embed_dim
+
+        self.projector = MLPProjector(encoder.embed_dim, embed_dim, projector_hidden_dim, relu_out=relu_out)
+        self.action_encoder = ActionEmbedder(action_dim, embed_dim)
+
+        if representation == "cls":
+            self.predictor: nn.Module = ARPredictor(
+                num_frames=history_size,
+                embed_dim=embed_dim,
+                depth=predictor_depth,
+                heads=predictor_heads,
+                dim_head=predictor_dim_head,
+                mlp_dim=predictor_mlp_dim,
+                dropout=dropout,
+            )
+        else:
+            num_tokens = (encoder.grid_size // pool) ** 2
+            self.predictor = TokenPredictor(
+                num_frames=history_size,
+                num_tokens=num_tokens,
+                embed_dim=embed_dim,
+                depth=predictor_depth,
+                heads=predictor_heads,
+                dim_head=predictor_dim_head,
+                mlp_dim=predictor_mlp_dim,
+                dropout=dropout,
+            )
+
+        if head_mode == "direct":
+            self.pred_head: nn.Module = MLPProjector(embed_dim, embed_dim, projector_hidden_dim, relu_out=relu_out)
+        else:
+            head = nn.Linear(embed_dim, embed_dim)
+            nn.init.zeros_(head.weight)
+            nn.init.zeros_(head.bias)
+            self.pred_head = head
+
+    def encode_pixels(self, pixels: torch.Tensor) -> torch.Tensor:
+        """pixels: (B, T, C, H, W) -> (B, T, D) for cls or (B, T, N, D) for patches."""
+        B, T = pixels.shape[:2]
+        flat = pixels.reshape(B * T, *pixels.shape[2:])
+        feat = self.encoder(flat, return_tokens=self.representation, pool=self.pool)
+        emb = self.projector(feat)
+        if self.representation == "cls":
+            return emb.reshape(B, T, self.embed_dim)
+        return emb.reshape(B, T, feat.size(1), self.embed_dim)
+
+    def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
+        """actions: (..., action_dim) -> (..., embed_dim)."""
+        return self.action_encoder(torch.nan_to_num(actions, nan=0.0))
+
+    def predict(self, emb: torch.Tensor, act_emb: torch.Tensor) -> torch.Tensor:
+        """Predict next latent state(s) given context emb and action embeddings."""
+        h = self.predictor(emb, act_emb)
+        if self.head_mode == "direct":
+            return self.pred_head(h)
+        return emb + self.pred_head(h)
+
+    @torch.no_grad()
+    def rollout(self, init_emb: torch.Tensor, action_seq: torch.Tensor) -> torch.Tensor:
+        """Autoregressively roll out latent states.
+
+        Args:
+            init_emb: (B, H, D) or (B, H, N, D) initial encoded history.
+            action_seq: (B, H + K, action_dim) action sequence for history + K future steps.
+
+        Returns:
+            Full trajectory embeddings of shape (B, H + K + 1, ...).
+        """
+        H = init_emb.size(1)
+        total_steps = action_seq.size(1)
+        emb = init_emb
+        act_emb = self.encode_actions(action_seq)
+
+        for step in range(H, total_steps + 1):
+            ctx_emb = emb[:, -self.history_size :]
+            ctx_act = act_emb[:, max(0, step - self.history_size) : step]
+            next_emb = self.predict(ctx_emb, ctx_act)[:, -1:]
+            emb = torch.cat([emb, next_emb], dim=1)
+        return emb
+
+    def goal_cost(self, pred_emb: torch.Tensor, goal_emb: torch.Tensor) -> torch.Tensor:
+        """Final-step squared L2 distance to goal. pred_emb: (B, S, T, ...), goal_emb: (B, 1, ...)."""
+        diff = pred_emb[:, :, -1] - goal_emb
+        reduce_dims = tuple(range(2, diff.ndim))
+        return diff.pow(2).sum(dim=reduce_dims)
