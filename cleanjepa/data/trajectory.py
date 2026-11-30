@@ -1,0 +1,121 @@
+"""Trajectory datasets for JEPA world models (HDF5 compatible with LeWM + synthetic smoke dataset)."""
+
+from __future__ import annotations
+
+import torch
+from torch.utils.data import Dataset
+
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
+
+
+class SyntheticTrajectoryDataset(Dataset):
+    """Fast synthetic moving-square trajectories for zero-download smoke tests and debugging."""
+
+    def __init__(
+        self,
+        num_samples: int = 256,
+        num_steps: int = 4,
+        img_size: int = 56,
+        action_dim: int = 2,
+        seed: int = 0,
+    ):
+        super().__init__()
+        self.num_samples = num_samples
+        self.num_steps = num_steps
+        self.img_size = img_size
+        self.action_dim = action_dim
+
+        g = torch.Generator().manual_seed(seed)
+        self.starts = torch.rand(num_samples, 2, generator=g) * 0.6 + 0.2
+        self.actions = (torch.rand(num_samples, num_steps, action_dim, generator=g) * 2.0 - 1.0) * 0.15
+
+    def __len__(self) -> int:
+        return self.num_samples
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        pos = self.starts[idx].clone()
+        acts = self.actions[idx]
+        frames = []
+        s = self.img_size
+        radius = max(2, s // 10)
+        for t in range(self.num_steps):
+            img = torch.zeros(3, s, s, dtype=torch.float32)
+            cx = int((pos[0].item()) * (s - 2 * radius)) + radius
+            cy = int((pos[1].item()) * (s - 2 * radius)) + radius
+            img[0, cy - radius : cy + radius, cx - radius : cx + radius] = 1.0
+            frames.append(img)
+            pos = (pos + acts[t, :2]).clamp(0.05, 0.95)
+        return {"pixels": torch.stack(frames, dim=0), "action": acts}
+
+
+class HDF5TrajectoryDataset(Dataset):
+    """Standard HDF5 trajectory dataset compatible with LeWM / stable-worldmodel `*_c1.h5` files.
+
+    Requires optional `[wm]` extras (`h5py`, `hdf5plugin`, `numpy`).
+    """
+
+    def __init__(
+        self,
+        path: str,
+        num_steps: int = 4,
+        frameskip: int = 5,
+        img_size: int = 224,
+    ):
+        super().__init__()
+        import h5py
+        import hdf5plugin  # noqa: F401
+        import numpy as np
+
+        self.path = path
+        self.num_steps = num_steps
+        self.frameskip = frameskip
+        self.img_size = img_size
+        self._file = None
+
+        with h5py.File(path, "r") as f:
+            ep_key = "episode_idx" if "episode_idx" in f else "ep_idx"
+            ep = f[ep_key][:]
+            step = f["step_idx"][:]
+            actions = f["action"][:]
+            valid = actions[~np.isnan(actions).any(axis=-1)]
+            self.act_mean = torch.from_numpy(valid.mean(axis=0).astype("float32"))
+            self.act_std = torch.from_numpy((valid.std(axis=0) + 1e-6).astype("float32"))
+            self.raw_action_dim = int(actions.shape[-1])
+            self.action_dim = self.raw_action_dim * frameskip
+
+            span = (num_steps - 1) * frameskip
+            idx = np.arange(len(ep) - span)
+            ok = (ep[idx + span] == ep[idx]) & (step[idx + span] == step[idx] + span)
+            self.indices = idx[ok]
+
+        self.mean = torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
+        self.std = torch.tensor(IMAGENET_STD).view(1, 3, 1, 1)
+
+    def _open(self):
+        if self._file is None:
+            import h5py
+            import hdf5plugin  # noqa: F401
+
+            self._file = h5py.File(self.path, "r")
+        return self._file
+
+    def __len__(self) -> int:
+        return len(self.indices)
+
+    def __getitem__(self, i: int) -> dict[str, torch.Tensor]:
+        f = self._open()
+        start = int(self.indices[i])
+        frame_ids = [start + t * self.frameskip for t in range(self.num_steps)]
+        px = torch.stack([torch.from_numpy(f["pixels"][k]) for k in frame_ids], dim=0)
+        px = px.permute(0, 3, 1, 2).float() / 255.0
+        if px.shape[-1] != self.img_size or px.shape[-2] != self.img_size:
+            px = torch.nn.functional.interpolate(px, size=(self.img_size, self.img_size), mode="bilinear", align_corners=False)
+        px = (px - self.mean) / self.std
+
+        act_blocks = []
+        for t in range(self.num_steps):
+            a = torch.from_numpy(f["action"][start + t * self.frameskip : start + (t + 1) * self.frameskip]).float()
+            a = (torch.nan_to_num(a, nan=0.0) - self.act_mean) / self.act_std
+            act_blocks.append(a.reshape(-1))
+        return {"pixels": px, "action": torch.stack(act_blocks, dim=0)}
