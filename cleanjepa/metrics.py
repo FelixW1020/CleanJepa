@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from cleanjepa._utils import eval_mode
+
 if TYPE_CHECKING:
     from cleanjepa.models.jepa import JEPAWorldModel
 
@@ -107,14 +109,9 @@ def rollout_mse(
     if init_steps < 1 or init_steps >= T:
         raise ValueError(f"init_steps={init_steps} must be in [1, T - 1] for T={T}")
 
-    was_training = model.training
-    model.eval()
-    try:
+    with eval_mode(model):
         gt_emb = model.encode_pixels(pixels)
         pred_emb = model.rollout(gt_emb[:, :init_steps], actions[:, : T - 1])
-    finally:
-        if was_training:
-            model.train()
 
     err = (pred_emb[:, init_steps:].float() - gt_emb[:, init_steps:].float()).square()
     reduce_dims = (0,) + tuple(range(2, err.ndim))

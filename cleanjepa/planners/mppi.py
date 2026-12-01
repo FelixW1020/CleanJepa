@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import torch
 
+from cleanjepa._utils import eval_mode
 from cleanjepa.models.jepa import JEPAWorldModel
-from cleanjepa.planners._common import eval_mode, prepare_context
+from cleanjepa.planners._common import prepare_context
 
 
 class MPPISolver:

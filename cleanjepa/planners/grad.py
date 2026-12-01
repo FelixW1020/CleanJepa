@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import torch
 
+from cleanjepa._utils import eval_mode
 from cleanjepa.models.jepa import JEPAWorldModel
-from cleanjepa.planners._common import eval_mode, prepare_context
+from cleanjepa.planners._common import prepare_context
 
 
 class GradientPlanner:
@@ -35,6 +36,12 @@ class GradientPlanner:
         self.lr = lr
         self.num_restarts = num_restarts
         self.action_clip = action_clip
+
+    @torch.no_grad()
+    def _project(self, actions: torch.Tensor) -> None:
+        """Clamp actions of any shape to the action bounds in place."""
+        if self.action_clip is not None:
+            actions.clamp_(-self.action_clip, self.action_clip)
 
     def _diff_rollout(self, init_emb: torch.Tensor, action_seq: torch.Tensor) -> torch.Tensor:
         """Differentiable autoregressive rollout (keeps gradients w.r.t. action_seq)."""
@@ -83,22 +90,24 @@ class GradientPlanner:
             )
 
             actions = torch.randn(B, S, self.horizon, action_dim, device=device) * 0.1
+            # Project the actions themselves: clamping inside the loss has zero gradient outside the
+            # bounds, so an action that overshot would stay stuck at the bound.
+            self._project(actions)
             actions.requires_grad_(True)
             opt = torch.optim.Adam([actions], lr=self.lr)
 
             for _ in range(self.n_steps):
                 opt.zero_grad(set_to_none=True)
-                cand = actions.clamp(-self.action_clip, self.action_clip) if self.action_clip is not None else actions
-                act_seq = torch.cat([past_flat, cand.reshape(B * S, self.horizon, action_dim)], dim=1)
+                act_seq = torch.cat([past_flat, actions.reshape(B * S, self.horizon, action_dim)], dim=1)
                 rollout_emb = self._diff_rollout(init_flat, act_seq)
                 rollout_emb = rollout_emb.reshape(B, S, *rollout_emb.shape[1:])
                 costs = self.model.goal_cost(rollout_emb, goal_emb)  # (B, S)
                 costs.sum().backward()
                 opt.step()
+                self._project(actions)
 
             with torch.no_grad():
-                cand = actions.clamp(-self.action_clip, self.action_clip) if self.action_clip is not None else actions
-                act_seq = torch.cat([past_flat, cand.reshape(B * S, self.horizon, action_dim)], dim=1)
+                act_seq = torch.cat([past_flat, actions.reshape(B * S, self.horizon, action_dim)], dim=1)
                 rollout_emb = self._diff_rollout(init_flat, act_seq)
                 rollout_emb = rollout_emb.reshape(B, S, *rollout_emb.shape[1:])
                 costs = self.model.goal_cost(rollout_emb, goal_emb)
@@ -107,4 +116,4 @@ class GradientPlanner:
                 p.requires_grad_(flag)
 
         best_idx = costs.argmin(dim=1)
-        return cand[torch.arange(B, device=device), best_idx].detach()
+        return actions[torch.arange(B, device=device), best_idx].detach()
