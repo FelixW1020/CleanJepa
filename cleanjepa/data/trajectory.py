@@ -61,6 +61,7 @@ class HDF5TrajectoryDataset(Dataset):
         num_steps: int = 4,
         frameskip: int = 5,
         img_size: int = 224,
+        return_uint8: bool = False,
     ):
         super().__init__()
         import h5py
@@ -71,6 +72,7 @@ class HDF5TrajectoryDataset(Dataset):
         self.num_steps = num_steps
         self.frameskip = frameskip
         self.img_size = img_size
+        self.return_uint8 = return_uint8
         self._file = None
 
         with h5py.File(path, "r") as f:
@@ -108,10 +110,14 @@ class HDF5TrajectoryDataset(Dataset):
         start = int(self.indices[i])
         frame_ids = [start + t * self.frameskip for t in range(self.num_steps)]
         px = torch.stack([torch.from_numpy(f["pixels"][k]) for k in frame_ids], dim=0)
-        px = px.permute(0, 3, 1, 2).float() / 255.0
-        if px.shape[-1] != self.img_size or px.shape[-2] != self.img_size:
-            px = torch.nn.functional.interpolate(px, size=(self.img_size, self.img_size), mode="bilinear", align_corners=False)
-        px = (px - self.mean) / self.std
+        px = px.permute(0, 3, 1, 2)  # (T, C, H, W)
+        if not self.return_uint8:
+            px = px.float() / 255.0
+            if px.shape[-1] != self.img_size or px.shape[-2] != self.img_size:
+                px = torch.nn.functional.interpolate(
+                    px, size=(self.img_size, self.img_size), mode="bilinear", align_corners=False
+                )
+            px = (px - self.mean) / self.std
 
         act_blocks = []
         for t in range(self.num_steps):

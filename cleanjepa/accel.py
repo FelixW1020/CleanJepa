@@ -7,9 +7,11 @@ explicit PyTorch training loop.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable
 
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from torch import nn
 
@@ -82,3 +84,45 @@ def gpu_normalize_pixels(
     m = torch.tensor(mean, device=x.device, dtype=x.dtype).view(*([1] * len(lead)), 3, 1, 1)
     s = torch.tensor(std, device=x.device, dtype=x.dtype).view(*([1] * len(lead)), 3, 1, 1)
     return (x - m) / s
+
+
+def init_distributed() -> tuple[int, int, torch.device]:
+    """Initialize DDP when launched via `torchrun`, or return single-process defaults.
+
+    Returns:
+        (rank, world_size, device). Zero overhead when WORLD_SIZE == 1.
+    """
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    if world_size <= 1:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        return 0, 1, device
+
+    rank = int(os.environ["RANK"])
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    backend = "nccl" if torch.cuda.is_available() else "gloo"
+    if not dist.is_initialized():
+        dist.init_process_group(backend=backend)
+    if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+        device = torch.device("cuda", local_rank)
+    else:
+        device = torch.device("cpu")
+    return rank, world_size, device
+
+
+def cleanup_distributed() -> None:
+    """Destroy the default distributed process group if initialized."""
+    if dist.is_available() and dist.is_initialized():
+        dist.destroy_process_group()
+
+
+def all_gather_with_grad(x: torch.Tensor) -> torch.Tensor:
+    """Gather tensors along batch dim 0 across DDP ranks while keeping local gradients."""
+    if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() == 1:
+        return x
+    world_size = dist.get_world_size()
+    rank = dist.get_rank()
+    gathered = [torch.empty_like(x) for _ in range(world_size)]
+    dist.all_gather(gathered, x.detach())
+    gathered[rank] = x
+    return torch.cat(gathered, dim=0)

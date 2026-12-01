@@ -14,9 +14,12 @@ from cleanjepa import (
     VICReg,
     VideoViTEncoder,
     ViTEncoder,
+    all_gather_with_grad,
+    cleanup_distributed,
     effective_rank,
     enable_fast_math,
     gpu_normalize_pixels,
+    init_distributed,
     latent_diagnostics,
     make_adamw,
     maybe_compile,
@@ -272,6 +275,12 @@ def test_accel_primitives_and_cem_clip():
     assert normed.shape == (2, 4, 3, 28, 28)
     assert normed.dtype == torch.float32
     assert torch.isfinite(normed).all()
+
+    rank, world_size, dev = init_distributed()
+    assert rank == 0 and world_size == 1 and isinstance(dev, torch.device)
+    x_dist = torch.randn(4, 8, requires_grad=True)
+    assert all_gather_with_grad(x_dist) is x_dist
+    cleanup_distributed()
 
     enc = _tiny_encoder()
     model = JEPAWorldModel(

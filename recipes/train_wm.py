@@ -40,6 +40,7 @@ from cleanjepa import (
     VICReg,
     ViTEncoder,
     enable_fast_math,
+    gpu_normalize_pixels,
     latent_diagnostics,
     make_adamw,
     maybe_compile,
@@ -133,7 +134,11 @@ def main() -> None:
         img_size = args.img_size
         patch_size = args.patch_size
         dataset = HDF5TrajectoryDataset(
-            args.data, num_steps=args.history_size + 1, frameskip=args.frameskip, img_size=img_size
+            args.data,
+            num_steps=args.history_size + 1,
+            frameskip=args.frameskip,
+            img_size=img_size,
+            return_uint8=(device.type == "cuda"),
         )
         action_dim = dataset.action_dim
 
@@ -239,6 +244,8 @@ def main() -> None:
 
         for step, batch in enumerate(loader, start=1):
             pixels = batch["pixels"].to(device, non_blocking=True)
+            if pixels.dtype == torch.uint8:
+                pixels = gpu_normalize_pixels(pixels, img_size=img_size)
             actions = batch["action"].to(device, non_blocking=True)
             last_pixels, last_actions = pixels, actions
 
