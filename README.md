@@ -141,6 +141,26 @@ A few subtle details that make or break JEPA world models (baked directly into `
 
 ---
 
+## Controlled GPU Benchmark
+
+Verified on **NVIDIA Tesla T4** (`PyTorch 2.14.1+cu130`, `SyntheticTrajectoryDataset`, `N=2048` train / `256` val, `img_size=56`, `embed_dim=64`, `25 epochs`, `seed=42`):
+
+<p align="center">
+  <img src="assets/exp_dynamics_benchmark.png" width="100%" alt="CleanJepa Controlled World-Model Benchmark" />
+</p>
+
+| Variant | Final `emb_std` | Final `eff_rank` | Norm. 1-Step Rollout MSE | Norm. 3-Step Rollout MSE |
+|---|---:|---:|---:|---:|
+| Naive JEPA (No Reg) | `0.021` *(collapsed)* | `13.28` | `1.361` | `48.651` |
+| **LeWM** (`SIGReg`) | `0.897` | `10.62` | `0.543` | `0.749` |
+| **LeWM + Hoyer** (`SIGReg` + `Hoyer`) | `0.893` | `10.53` | `0.547` | `0.755` |
+| **LpWM** (`RDMReg`, ReLU) | `0.353` | `12.48` | **`0.440`** | **`0.522`** |
+| **Token-JEPA** (Patches + Residual) | `0.848` | `6.18` | `0.590` | `0.804` |
+
+> Rollout MSE is normalized by latent variance $\text{Var}(\text{emb})$ so collapsed representations cannot appear artificially accurate.
+
+---
+
 ## Repository Structure
 
 ```text
