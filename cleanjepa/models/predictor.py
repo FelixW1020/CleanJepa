@@ -11,6 +11,13 @@ def _modulate(x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torc
     return x * (1.0 + scale) + shift
 
 
+def rep_relu(x: torch.Tensor) -> torch.Tensor:
+    """RepReLU (LpWM): ReLU in the forward pass, GELU gradient in the backward pass."""
+    surrogate = F.gelu(x)
+    # `surrogate - surrogate.detach()` is exactly 0, so inactive units stay exactly 0.
+    return F.relu(x).detach() + (surrogate - surrogate.detach())
+
+
 class MLPProjector(nn.Module):
     """Two-layer MLP projector with BatchNorm1d (prevents LayerNorm from blocking SIGReg)."""
 
@@ -27,7 +34,7 @@ class MLPProjector(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         orig_shape = x.shape[:-1]
         y = self.net(x.reshape(-1, x.size(-1))).reshape(*orig_shape, -1)
-        return F.relu(y) if self.relu_out else y
+        return rep_relu(y) if self.relu_out else y
 
 
 class ActionEmbedder(nn.Module):

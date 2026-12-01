@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import copy
-import math
 
 import torch
 from torch import nn
 
 
 class EMAEncoder(nn.Module):
-    """Frozen momentum copy of an online encoder, updated via cosine-scheduled EMA.
+    """Frozen momentum copy of an online encoder, updated by EMA.
 
     The target always stays in eval mode, so dropout never adds noise to the prediction targets.
     """
@@ -37,9 +36,10 @@ class EMAEncoder(nn.Module):
             b_t.copy_(b_o)
 
     @staticmethod
-    def cosine_momentum(step: int, total_steps: int, base: float = 0.996, final: float = 1.0) -> float:
+    def linear_momentum(step: int, total_steps: int, base: float = 0.996, final: float = 1.0) -> float:
+        """Linear schedule used by the official I-JEPA (base 0.996) and V-JEPA (base 0.998) code."""
         progress = min(max(step / max(total_steps, 1), 0.0), 1.0)
-        return final - (final - base) * 0.5 * (1.0 + math.cos(math.pi * progress))
+        return base + (final - base) * progress
 
     @torch.no_grad()
     def forward(self, *args, **kwargs):

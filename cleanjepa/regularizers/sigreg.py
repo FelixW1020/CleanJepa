@@ -5,9 +5,10 @@ using the Epps-Pulley characteristic-function statistic:
 
     EP = integral |phi_hat(t) - exp(-t^2 / 2)|^2 * exp(-t^2 / 2) dt
 
-Because the weight function is Gaussian exp(-t^2 / 2), Gauss-Hermite quadrature over positive
-symmetric nodes achieves higher integration accuracy than uniform trapezoid rules with ~2.4x
-fewer trig evaluations (and skips the redundant t = 0 node where cos(0) - 1 = sin(0) = 0).
+The default is the LeWM reference rule: a 17-point trapezoid on [0, 3]. The optional 7-node
+Gauss-Hermite rule needs fewer trig evaluations and is accurate near N(0, 1), but its nodes are too
+sparse for spread-out data. For N(0, s^2) its error is about -15% at s = 2 and +36% at s = 5, and it
+can miss some strongly non-Gaussian mixtures entirely.
 
 For patch-token embeddings (B, T, N, D), SIGReg MUST measure spread across images (B),
 never pooled across (B * N): pooling across spatial positions lets static background textures
@@ -47,28 +48,30 @@ class SIGReg(nn.Module):
     """Single-GPU Sketched Isotropic Gaussian Regularizer.
 
     Args:
-        knots: Number of quadrature points (default 7 positive Gauss-Hermite nodes, or 17 for trapezoid).
+        knots: Number of quadrature points (default: 17 for trapezoid, 7 positive nodes for hermite).
         num_proj: Number of random 1D unit projections per forward pass.
         token_mode: How to handle 4D token tensors (B, T, N, D):
             - "framemean": average over N tokens first -> (T, B, D), matching CLS SIGReg strength
               while allowing static background tokens to stay still.
             - "per_position": apply SIGReg independently per spatial position -> (T * N, B, D).
-        quadrature: "hermite" (exact Gaussian-weighted quadrature, ~2.4x fewer trig ops) or
-            "trapezoid" (uniform grid on [0, 3], original reference discretization).
+        quadrature: "trapezoid" (uniform grid on [0, 3], the LeWM reference) or "hermite" (cheaper,
+            but inaccurate far from N(0, 1); see the module docstring).
     """
 
     def __init__(
         self,
-        knots: int = 7,
+        knots: int | None = None,
         num_proj: int = 1024,
         token_mode: str = "framemean",
-        quadrature: str = "hermite",
+        quadrature: str = "trapezoid",
     ):
         super().__init__()
         if token_mode not in ("framemean", "per_position"):
             raise ValueError(f"Unsupported token_mode={token_mode!r}")
         if quadrature not in ("hermite", "trapezoid"):
             raise ValueError(f"Unsupported quadrature={quadrature!r}")
+        if knots is None:
+            knots = 17 if quadrature == "trapezoid" else 7
         self.num_proj = num_proj
         self.token_mode = token_mode
         self.quadrature = quadrature

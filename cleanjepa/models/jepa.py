@@ -20,7 +20,8 @@ class JEPAWorldModel(nn.Module):
         representation: "cls" (1 vector/frame, LeWM) or "patches" (N spatial tokens/frame).
         pool: Spatial pooling factor when representation == "patches".
         head_mode: "direct" (s_hat = pred_proj(h)) or "residual" (s_hat = s_t + head_d(h)).
-        relu_out: Apply ReLU at projector/predictor output (for non-negative LpWM / RDMReg).
+        relu_out: Apply RepReLU to projector and predictor outputs (non-negative LpWM / RDMReg).
+            Requires head_mode == "direct", since a residual update could make latents negative.
         predictor_depth: Number of AdaLN Transformer blocks in predictor.
         predictor_heads: Number of attention heads in predictor.
         predictor_dim_head: Per-head dimension in predictor.
@@ -65,6 +66,8 @@ class JEPAWorldModel(nn.Module):
             )
         if not use_projector and relu_out:
             raise ValueError("relu_out=True needs use_projector=True to make the targets non-negative")
+        if relu_out and head_mode == "residual":
+            raise ValueError('relu_out=True needs head_mode="direct": residual updates can make latents negative')
 
         self.encoder = encoder
         self.representation = representation

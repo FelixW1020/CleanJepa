@@ -1,11 +1,16 @@
-"""Rectified Distribution Matching Regularization (RDMReg) for sparse non-negative JEPAs (LpWM / Rectified LpJEPA).
+"""Rectified Distribution Matching Regularization (RDMReg) from Rectified LpJEPA / LpWM.
 
-Matches non-negative embeddings z = ReLU(s) to a Rectified Gaussian target max(0, X + mu)
-where X ~ N(0, I_D), using sliced 1D characteristic-function matching (Epps-Pulley) against
-Monte-Carlo reference samples from the target distribution.
+Matches non-negative embeddings to a rectified generalized Gaussian, ReLU(mu + GN_p(0, sigma)), with
+the sliced 2-Wasserstein distance: project embeddings and fresh target samples onto the same random
+unit directions, sort each along the batch, and average the squared differences.
+
+The defaults follow LpWM: p = 1 and mu = 0 (rectified Laplace), with sigma chosen so that GN_p has
+unit variance before rectification (sqrt(1/2) for p = 1).
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 from torch import nn
@@ -14,44 +19,43 @@ from cleanjepa.accel import disable_autocast
 
 
 class RDMReg(nn.Module):
-    """Sliced characteristic-function regularizer toward a Rectified Gaussian target.
+    """Sliced 2-Wasserstein regularizer toward a rectified generalized Gaussian.
 
     Args:
-        shift: Mean shift mu before rectification; more negative -> sparser codes.
-        knots: Number of quadrature points on [0, 3].
-        num_proj: Number of random 1D unit projections per step.
+        p: Shape of GN_p, with density proportional to exp(-|x|^p / (p * sigma^p)). p = 1 is Laplace
+            and p = 2 is Gaussian.
+        mu: Mean shift before rectification; more negative values give sparser codes.
+        sigma: Scale of GN_p. None selects unit variance before rectification.
+        num_proj: Number of random unit projections per step. Patch tokens need memory proportional
+            to B * T * N * num_proj, so lower it for large token grids.
     """
 
-    def __init__(self, shift: float = -0.5, knots: int = 17, num_proj: int = 1024):
+    def __init__(self, p: float = 1.0, mu: float = 0.0, sigma: float | None = None, num_proj: int = 8192):
         super().__init__()
-        self.shift = shift
+        if p <= 0 or (sigma is not None and sigma <= 0):
+            raise ValueError(f"p and sigma must be positive, got p={p}, sigma={sigma}")
+        self.p = p
+        self.mu = mu
+        self.sigma = sigma if sigma is not None else math.sqrt(math.gamma(1 / p) / math.gamma(3 / p)) / p ** (1 / p)
         self.num_proj = num_proj
 
-        t = torch.linspace(0.0, 3.0, knots, dtype=torch.float32)
-        dt = 3.0 / (knots - 1)
-        weights = torch.full((knots,), 2.0 * dt, dtype=torch.float32)
-        weights[[0, -1]] = dt
-        window = torch.exp(-t.square() / 2.0)
-
-        self.register_buffer("t", t)
-        self.register_buffer("weights", weights * window)
+    @torch.no_grad()
+    def sample_target(self, shape: tuple[int, ...], device: torch.device) -> torch.Tensor:
+        """Draw FP32 samples of the given shape from ReLU(mu + GN_p(0, sigma))."""
+        # If G ~ Gamma(1/p, 1), then sigma * (p * G)^(1/p) with a random sign follows GN_p(0, sigma).
+        concentration = torch.full(shape, 1.0 / self.p, device=device)
+        gamma = torch.distributions.Gamma(concentration, torch.ones_like(concentration)).sample()
+        sign = torch.randint(0, 2, shape, device=device) * 2 - 1
+        return torch.relu(self.mu + sign * self.sigma * (self.p * gamma).pow(1.0 / self.p))
 
     def _match(self, z: torch.Tensor) -> torch.Tensor:
-        """z: (G, B, D) non-negative embeddings."""
-        z = z.float()
-        G, B, D = z.shape
-        proj = torch.randn(D, self.num_proj, device=z.device, dtype=z.dtype)
+        """z: (G, B, D) -> scalar. Each of the G groups is matched on its own across the batch B."""
+        proj = torch.randn(z.size(-1), self.num_proj, device=z.device)
         proj = proj / proj.norm(p=2, dim=0, keepdim=True).clamp_min(1e-12)
-
-        # Target samples from Rectified Gaussian: max(0, N(shift, 1))
-        ref = torch.relu(torch.randn(G, B, D, device=z.device, dtype=z.dtype) + self.shift)
-
-        z_t = (z @ proj).unsqueeze(-1) * self.t
-        ref_t = (ref @ proj).unsqueeze(-1) * self.t
-
-        cos_err = (z_t.cos().mean(dim=-3) - ref_t.cos().mean(dim=-3)).square()
-        sin_err = (z_t.sin().mean(dim=-3) - ref_t.sin().mean(dim=-3)).square()
-        return ((cos_err + sin_err) @ self.weights).mean() * B
+        # (G, B, num_proj), sorted along B to pair empirical quantiles.
+        z_sorted = (z @ proj).sort(dim=1).values
+        target_sorted = (self.sample_target(tuple(z.shape), z.device) @ proj).sort(dim=1).values
+        return (z_sorted - target_sorted).square().mean()
 
     def forward(self, emb: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         """Accepts non-negative (B, D), (B, T, D), or (B, T, N, D). Computed in FP32, even under AMP."""
@@ -60,15 +64,10 @@ class RDMReg(nn.Module):
 
     def _forward_fp32(self, emb: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         """emb: FP32 (B, D), (B, T, D), or (B, T, N, D) -> scalar loss and stats."""
-        if emb.ndim == 2:
-            x = emb.unsqueeze(0)
-        elif emb.ndim == 3:
-            x = emb.transpose(0, 1)
-        elif emb.ndim == 4:
-            x = emb.mean(dim=2).transpose(0, 1)
-        else:
+        if not 2 <= emb.ndim <= 4:
             raise ValueError(f"Expected 2D, 3D, or 4D tensor, got shape {tuple(emb.shape)}")
-
-        loss = self._match(x)
-        active_frac = (emb.detach() > 0).float().mean()
-        return loss, {"rdm_active_frac": active_frac}
+        # Match each frame and patch separately across B. Averaging tokens first would change their
+        # distribution, and pooling B * N would let static backgrounds hide collapse across images.
+        B, D = emb.size(0), emb.size(-1)
+        groups = emb.reshape(B, -1, D).transpose(0, 1)  # (G, B, D), where G = 1, T, or T * N
+        return self._match(groups), {"rdm_active_frac": (emb.detach() > 0).float().mean()}
