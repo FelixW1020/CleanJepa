@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability
+    url: https://github.com/HappyFox001/CleanJepa/security/advisories/new
+    about: Please report security issues privately rather than opening a public issue.
