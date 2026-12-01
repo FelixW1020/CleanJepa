@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 
 from cleanjepa.models.jepa import JEPAWorldModel
+from cleanjepa.planners._common import eval_mode, prepare_context
 
 
 class GradientPlanner:
@@ -57,8 +58,18 @@ class GradientPlanner:
         past_actions: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Optimize an action sequence of shape (B, horizon, action_dim) to reach goal_pixels."""
-        B, H = init_pixels.shape[:2]
-        S = self.num_restarts
+        # Planning needs autograd even when the caller is inside torch.no_grad() or torch.inference_mode().
+        with torch.inference_mode(False), torch.enable_grad(), eval_mode(self.model):
+            return self._plan(init_pixels, goal_pixels, action_dim, past_actions)
+
+    def _plan(
+        self,
+        init_pixels: torch.Tensor,
+        goal_pixels: torch.Tensor,
+        action_dim: int,
+        past_actions: torch.Tensor | None,
+    ) -> torch.Tensor:
+        B, S = init_pixels.size(0), self.num_restarts
         device = init_pixels.device
 
         # Freeze model params during action optimization
@@ -67,17 +78,9 @@ class GradientPlanner:
             p.requires_grad_(False)
 
         try:
-            with torch.no_grad():
-                init_emb = self.model.encode_pixels(init_pixels)
-                goal_emb = self.model.encode_pixels(goal_pixels)[:, -1]
-                init_flat = init_emb.unsqueeze(1).expand(B, S, *init_emb.shape[1:]).reshape(B * S, *init_emb.shape[1:])
-                # H history frames have H - 1 transitions between them; action[H - 1] is the first planned action.
-                n_past = max(0, H - 1)
-                if past_actions is None:
-                    past_actions = torch.zeros(B, n_past, action_dim, device=device, dtype=init_pixels.dtype)
-                else:
-                    past_actions = past_actions[:, :n_past]
-                past_flat = past_actions.unsqueeze(1).expand(B, S, n_past, action_dim).reshape(B * S, n_past, action_dim)
+            init_flat, past_flat, goal_emb = prepare_context(
+                self.model, init_pixels, goal_pixels, action_dim, past_actions, S
+            )
 
             actions = torch.randn(B, S, self.horizon, action_dim, device=device) * 0.1
             actions.requires_grad_(True)
@@ -89,7 +92,7 @@ class GradientPlanner:
                 act_seq = torch.cat([past_flat, cand.reshape(B * S, self.horizon, action_dim)], dim=1)
                 rollout_emb = self._diff_rollout(init_flat, act_seq)
                 rollout_emb = rollout_emb.reshape(B, S, *rollout_emb.shape[1:])
-                costs = self.model.goal_cost(rollout_emb, goal_emb.unsqueeze(1))  # (B, S)
+                costs = self.model.goal_cost(rollout_emb, goal_emb)  # (B, S)
                 costs.sum().backward()
                 opt.step()
 
@@ -98,7 +101,7 @@ class GradientPlanner:
                 act_seq = torch.cat([past_flat, cand.reshape(B * S, self.horizon, action_dim)], dim=1)
                 rollout_emb = self._diff_rollout(init_flat, act_seq)
                 rollout_emb = rollout_emb.reshape(B, S, *rollout_emb.shape[1:])
-                costs = self.model.goal_cost(rollout_emb, goal_emb.unsqueeze(1))
+                costs = self.model.goal_cost(rollout_emb, goal_emb)
         finally:
             for p, flag in zip(self.model.parameters(), prev_flags, strict=True):
                 p.requires_grad_(flag)
