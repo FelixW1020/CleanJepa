@@ -7,7 +7,6 @@ from cleanjepa import (
     EMAEncoder,
     FrozenDINOv2Encoder,
     GradientPlanner,
-    HoyerChangeReg,
     JEPAWorldModel,
     MPPISolver,
     RDMReg,
@@ -30,7 +29,7 @@ def _tiny_encoder():
     return ViTEncoder(img_size=28, patch_size=7, embed_dim=32, depth=2, heads=4)
 
 
-def test_cls_world_model_sigreg_and_hoyer():
+def test_cls_world_model_sigreg():
     enc = _tiny_encoder()
     model = JEPAWorldModel(
         enc,
@@ -55,17 +54,10 @@ def test_cls_world_model_sigreg_and_hoyer():
     assert pred.shape == (8, 3, 32)
 
     sigreg = SIGReg(num_proj=32)
-    hoyer = HoyerChangeReg(num_blocks=8)
     loss_pred = (pred - emb[:, 1:]).pow(2).mean()
     loss_sig = sigreg(emb)
-    loss_hoyer, stats = hoyer(emb[:, 1:] - emb[:, :3])
 
-    # Scale invariance check on Hoyer
-    loss_hoyer_scaled, _ = hoyer((emb[:, 1:] - emb[:, :3]) * 10.0)
-    assert torch.allclose(loss_hoyer, loss_hoyer_scaled, atol=1e-4)
-    assert 1.0 <= stats["hoyer_eff_blocks"].item() <= 8.0
-
-    total = loss_pred + 0.09 * loss_sig + 0.15 * loss_hoyer
+    total = loss_pred + 0.09 * loss_sig
     total.backward()
     assert enc.patch_embed.weight.grad is not None
 
@@ -98,9 +90,7 @@ def test_patch_world_model_residual_and_framemean_sigreg():
         loss_sig = SIGReg(num_proj=32, token_mode=mode)(emb)
         assert loss_sig.ndim == 0 and torch.isfinite(loss_sig)
 
-    hoyer_tok, stats = HoyerChangeReg()(emb[:, 1:] - emb[:, :2])
-    assert 1.0 <= stats["hoyer_eff_blocks"].item() <= 4.0
-    (pred.pow(2).mean() + hoyer_tok).backward()
+    (pred.pow(2).mean() + SIGReg(num_proj=32)(emb)).backward()
 
 
 def test_rdmreg_vicreg_and_ema():

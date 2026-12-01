@@ -15,7 +15,6 @@ from cleanjepa.models import (
 from cleanjepa.planners import CEMSolver, GradientPlanner, MPPISolver
 from cleanjepa.regularizers import (
     EMAEncoder,
-    HoyerChangeReg,
     RDMReg,
     SIGReg,
     VICReg,
@@ -30,7 +29,6 @@ __all__ = [
     "EMAEncoder",
     "FrozenDINOv2Encoder",
     "GradientPlanner",
-    "HoyerChangeReg",
     "JEPAWorldModel",
     "MLPProjector",
     "MPPISolver",

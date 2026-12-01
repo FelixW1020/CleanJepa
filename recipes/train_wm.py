@@ -5,8 +5,7 @@ Supports composing any combination of:
   - Representation : cls (LeWM) | patches (Token-JEPA)
   - Prediction head: direct | residual
   - Anti-collapse  : sigreg (LeWM) | rdmreg (LpWM) | vicreg
-  - Temporal reg   : optional scale-invariant Hoyer block-sparse change regularizer (--hoyer-weight > 0)
-  - Experiment infra: AMP (--amp bf16|fp16), collapse diagnostics, JSONL / W&B logging, --resume
+  - Experiment infra: AMP (--amp bf16|fp16), --compile, collapse diagnostics, JSONL / W&B logging, --resume
 
 Examples:
   # Instant synthetic smoke test on CPU/GPU
@@ -14,9 +13,6 @@ Examples:
 
   # Original LeWM (CLS + direct + SIGReg) with bf16 AMP and checkpointing
   python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg --amp bf16 --save-dir runs/pusht_lewm
-
-  # CLS + Hoyer scale-invariant block-sparse change regularization
-  python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg --hoyer-weight 0.15
 
   # LpWM-style non-negative sparse world model (RDMReg)
   python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --reg rdmreg
@@ -38,7 +34,6 @@ from torch.utils.data import DataLoader
 
 from cleanjepa import (
     FrozenDINOv2Encoder,
-    HoyerChangeReg,
     JEPAWorldModel,
     RDMReg,
     SIGReg,
@@ -78,8 +73,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--reg-weight", type=float, default=0.09)
     p.add_argument("--sigreg-token-mode", choices=["framemean", "per_position"], default="framemean")
     p.add_argument("--rdm-shift", type=float, default=-0.5)
-    p.add_argument("--hoyer-weight", type=float, default=0.0)
-    p.add_argument("--hoyer-blocks", type=int, default=16)
     # Optimization & runtime
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=128)
@@ -184,8 +177,6 @@ def main() -> None:
     else:
         reg_fn = VICReg().to(device)
 
-    hoyer_fn = HoyerChangeReg(num_blocks=args.hoyer_blocks).to(device) if args.hoyer_weight > 0 else None
-
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = make_adamw(trainable_params, lr=args.lr, weight_decay=args.weight_decay, device=device)
     if args.compile != "none":
@@ -234,8 +225,8 @@ def main() -> None:
     metrics_path = Path(args.save_dir) / "metrics.jsonl" if args.save_dir else None
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
     print(
-        f"[CleanJepa] device={device} amp={args.amp} params={n_params:.2f}M "
-        f"rep={args.rep} head={args.head} reg={args.reg} hoyer={args.hoyer_weight}"
+        f"[CleanJepa] device={device} amp={args.amp} compile={args.compile} params={n_params:.2f}M "
+        f"rep={args.rep} head={args.head} reg={args.reg}"
     )
 
     for epoch in range(start_epoch, args.epochs + 1):
@@ -266,11 +257,6 @@ def main() -> None:
 
                 loss = pred_loss + args.reg_weight * reg_loss
 
-                hoyer_stats: dict[str, torch.Tensor] = {}
-                if hoyer_fn is not None:
-                    hoyer_loss, hoyer_stats = hoyer_fn(tgt_emb - ctx_emb)
-                    loss = loss + args.hoyer_weight * hoyer_loss
-
             optimizer.zero_grad(set_to_none=True)
             if scaler is not None:
                 scaler.scale(loss).backward()
@@ -287,7 +273,7 @@ def main() -> None:
 
             if step % args.log_every == 0 or step == len(loader):
                 diag = latent_diagnostics(emb)
-                merged = {**reg_stats, **hoyer_stats, **diag}
+                merged = {**reg_stats, **diag}
                 extra = " ".join(f"{k}={v.item():.3f}" for k, v in merged.items())
                 lr_now = scheduler.get_last_lr()[0]
                 print(
