@@ -21,6 +21,8 @@ import math
 import torch
 from torch import nn
 
+from cleanjepa.accel import disable_autocast
+
 
 def _gauss_hermite_positive_nodes(num_pos_knots: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute positive nodes & weights for integral_{-inf}^{inf} f(t) exp(-t^2 / 2) dt via Golub-Welsch.
@@ -99,7 +101,12 @@ class SIGReg(nn.Module):
         return statistic.mean()
 
     def forward(self, emb: torch.Tensor) -> torch.Tensor:
-        """Accepts (B, D), (B, T, D), or (B, T, N, D)."""
+        """Accepts (B, D), (B, T, D), or (B, T, N, D). Always computed in FP32, even under AMP."""
+        with disable_autocast(emb.device):
+            return self._forward_fp32(emb.float())
+
+    def _forward_fp32(self, emb: torch.Tensor) -> torch.Tensor:
+        """emb: FP32 (B, D), (B, T, D), or (B, T, N, D) -> scalar loss."""
         if emb.ndim == 2:
             return self._epps_pulley(emb.unsqueeze(0))
         if emb.ndim == 3:

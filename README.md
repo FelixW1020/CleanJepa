@@ -95,7 +95,9 @@ python recipes/train_ijepa.py
 python recipes/train_vjepa.py
 ```
 
-### 4. Evaluate with CEM / MPPI / Gradient Planner
+### 4. Planning evaluation preflight (CEM / MPPI / Gradient Planner)
+
+`eval_wm.py` checks that a checkpoint, planner, and dataset load correctly. Environment rollouts are **not implemented yet**, so it does not report a success rate.
 
 ```bash
 python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --dataset pusht_c1 --planner cem
@@ -193,7 +195,7 @@ CleanJepa/
 │       └── trajectory.py    # HDF5 trajectory dataset + synthetic smoke dataset
 ├── recipes/
 │   ├── train_wm.py          # Composable JEPA World Model training script
-│   ├── eval_wm.py           # Unified zero-shot planning evaluation script
+│   ├── eval_wm.py           # Planning evaluation preflight (no env rollouts yet)
 │   ├── demo_manifold.py     # One-command latent manifold & rollout visual demo
 │   ├── train_ijepa.py       # Minimal I-JEPA training script (2D block masking)
 │   └── train_vjepa.py       # Minimal V-JEPA training script

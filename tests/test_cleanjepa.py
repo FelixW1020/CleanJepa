@@ -1,5 +1,12 @@
 """CPU smoke tests for every CleanJepa module, regularizer, planner, and training step."""
 
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
 import torch
 
 from cleanjepa import (
@@ -290,3 +297,134 @@ def test_accel_primitives_and_cem_clip():
     cem = CEMSolver(model, horizon=3, num_samples=16, topk=4, n_steps=2, action_clip=0.5)
     plan = cem.plan(torch.randn(2, 1, 3, 28, 28), torch.randn(2, 1, 3, 28, 28), action_dim=2)
     assert plan.abs().max() <= 0.5 + 1e-5
+
+
+def _load_recipe(name):
+    path = Path(__file__).resolve().parents[1] / "recipes" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"recipe_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+TINY_TRAIN_ARGS = [
+    "--img-size", "28", "--patch-size", "7", "--embed-dim", "32", "--enc-depth", "1", "--enc-heads", "4",
+    "--pred-depth", "2", "--pred-heads", "2", "--batch-size", "8", "--num-workers", "0",
+]  # fmt: skip
+
+
+class _NormalizedDataset(SyntheticTrajectoryDataset):
+    """Stands in for HDF5TrajectoryDataset (including its action stats) without h5py."""
+
+    act_mean = torch.tensor([1.0, 2.0])
+    act_std = torch.tensor([3.0, 4.0])
+
+    def __init__(self, path, num_steps, frameskip, img_size, return_uint8):
+        super().__init__(num_samples=16, num_steps=num_steps, img_size=img_size)
+
+
+class _FakeCompiled(torch.nn.Module):
+    """Mimics torch.compile's `_orig_mod.` state_dict prefix on any Python/PyTorch version."""
+
+    def __init__(self, module):
+        super().__init__()
+        self._orig_mod = module
+
+    def forward(self, *args, **kwargs):
+        return self._orig_mod(*args, **kwargs)
+
+
+def _train(monkeypatch, train_wm, *extra):
+    monkeypatch.setattr(sys, "argv", ["train_wm.py", *TINY_TRAIN_ARGS, *extra])
+    train_wm.main()
+
+
+@pytest.mark.parametrize("make_reg", [lambda: SIGReg(num_proj=8), lambda: RDMReg(num_proj=8), VICReg])
+@pytest.mark.parametrize("shape", [(8, 16), (8, 2, 16), (8, 2, 4, 16)])
+def test_regularizers_stay_fp32_under_autocast(make_reg, shape):
+    reg = make_reg()
+    emb = torch.rand(shape, dtype=torch.bfloat16)
+
+    def loss_for(x):
+        torch.manual_seed(0)
+        out = reg(x)
+        return out[0] if isinstance(out, tuple) else out
+
+    expected = loss_for(emb.float())
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        x = emb.clone().requires_grad_(True)
+        loss = loss_for(x)
+    # Comparing values too: an FP32 output alone would not rule out half-precision intermediates.
+    assert loss.dtype == torch.float32
+    assert torch.equal(loss, expected)
+    loss.backward()
+    assert torch.isfinite(x.grad).all()
+
+
+def test_train_resume_compiled_and_save_action_stats(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
+    monkeypatch.setattr(train_wm, "maybe_compile", lambda module, mode: _FakeCompiled(module))
+    common = ["--data", "unused.h5", "--compile", "default", "--save-dir", str(tmp_path)]
+
+    _train(monkeypatch, train_wm, *common, "--epochs", "1")
+    first = tmp_path / "epoch_01.pt"
+    _train(monkeypatch, train_wm, *common, "--epochs", "2", "--resume", str(first))
+
+    ckpt = torch.load(tmp_path / "epoch_02.pt", map_location="cpu")
+    assert ckpt["epoch"] == 2
+    assert not any("_orig_mod" in key for key in ckpt["model"])
+    _, _, stats = _load_recipe("eval_wm").load_model_from_ckpt(str(first), torch.device("cpu"))
+    assert torch.equal(stats["mean"], _NormalizedDataset.act_mean)
+    assert torch.equal(stats["std"], _NormalizedDataset.act_std)
+
+
+@pytest.mark.parametrize("factorized", [False, True])
+def test_eval_restores_predictor_topology(monkeypatch, tmp_path, factorized):
+    extra = ["--synthetic", "--rep", "patches", "--epochs", "1", "--save-dir", str(tmp_path)]
+    _train(monkeypatch, _load_recipe("train_wm"), *extra, *(["--factorized"] if factorized else []))
+
+    eval_wm = _load_recipe("eval_wm")
+    path = tmp_path / "epoch_01.pt"
+    model, _, stats = eval_wm.load_model_from_ckpt(str(path), torch.device("cpu"))
+    assert model.predictor.factorized is factorized
+    assert stats is None
+
+    # Checkpoints written before these fields existed must still load.
+    ckpt = torch.load(path, map_location="cpu")
+    del ckpt["action_stats"], ckpt["args"]["factorized"]
+    torch.save(ckpt, path)
+    model, _, stats = eval_wm.load_model_from_ckpt(str(path), torch.device("cpu"))
+    assert model.predictor.factorized is False
+    assert stats is None
+
+
+def test_eval_preflight_reports_no_benchmark_result(monkeypatch, tmp_path, capsys):
+    np = pytest.importorskip("numpy")
+    _train(monkeypatch, _load_recipe("train_wm"), "--synthetic", "--epochs", "1", "--save-dir", str(tmp_path))
+
+    class FakeDataset:
+        column_names = ["episode_idx", "step_idx"]
+
+        def __init__(self, name, keys_to_cache):
+            pass
+
+        def get_col_data(self, col):
+            return np.zeros(40, dtype=int) if col == "episode_idx" else np.arange(40)
+
+    swm = types.ModuleType("stable_worldmodel")
+    swm.data = types.SimpleNamespace(HDF5Dataset=FakeDataset)
+    monkeypatch.setitem(sys.modules, "stable_worldmodel", swm)
+    out = tmp_path / "result.json"
+    argv = ["eval_wm.py", "--ckpt", str(tmp_path / "epoch_01.pt"), "--env", "pusht", "--dataset", "fake"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--num-eval", "2", "--out", str(out)])
+    capsys.readouterr()
+    _load_recipe("eval_wm").main()
+
+    result = json.loads(out.read_text())
+    assert result["status"] == "preflight_only"
+    assert result["has_action_stats"] is False
+    assert "success_rate" not in result and "eval_time_s" not in result
+    stdout = capsys.readouterr().out
+    assert "No environment rollouts were run" in stdout
+    assert "%" not in stdout

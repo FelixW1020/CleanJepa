@@ -10,6 +10,8 @@ from __future__ import annotations
 import torch
 from torch import nn
 
+from cleanjepa.accel import disable_autocast
+
 
 class RDMReg(nn.Module):
     """Sliced characteristic-function regularizer toward a Rectified Gaussian target.
@@ -52,7 +54,12 @@ class RDMReg(nn.Module):
         return ((cos_err + sin_err) @ self.weights).mean() * B
 
     def forward(self, emb: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        """Accepts non-negative (B, D), (B, T, D), or (B, T, N, D)."""
+        """Accepts non-negative (B, D), (B, T, D), or (B, T, N, D). Computed in FP32, even under AMP."""
+        with disable_autocast(emb.device):
+            return self._forward_fp32(emb.float())
+
+    def _forward_fp32(self, emb: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """emb: FP32 (B, D), (B, T, D), or (B, T, N, D) -> scalar loss and stats."""
         if emb.ndim == 2:
             x = emb.unsqueeze(0)
         elif emb.ndim == 3:

@@ -6,6 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from cleanjepa.accel import disable_autocast
+
 
 class VICReg(nn.Module):
     """Variance-Covariance regularization across the batch dimension.
@@ -31,8 +33,12 @@ class VICReg(nn.Module):
         self.eps = eps
 
     def forward(self, emb: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        """Accepts (B, D), (B, T, D), or (B, T, N, D). Computes stats across B."""
-        x = emb.float()
+        """Accepts (B, D), (B, T, D), or (B, T, N, D). Computes FP32 stats across B, even under AMP."""
+        with disable_autocast(emb.device):
+            return self._forward_fp32(emb.float())
+
+    def _forward_fp32(self, x: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """x: FP32 (B, D), (B, T, D), or (B, T, N, D) -> scalar loss and stats."""
         if x.ndim == 4:
             x = x.mean(dim=2)  # (B, T, D)
         if x.ndim == 2:

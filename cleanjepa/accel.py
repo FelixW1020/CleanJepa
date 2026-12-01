@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable
+from contextlib import AbstractContextManager, nullcontext
 
 import torch
 import torch.distributed as dist
@@ -27,6 +28,19 @@ def enable_fast_math() -> None:
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
+
+
+def disable_autocast(device: torch.device) -> AbstractContextManager:
+    """Return a context that disables autocast on `device`.
+
+    Casting inputs with `.float()` alone is not enough for FP32 statistics: autocast casts
+    matmul/einsum operands back to half precision.
+    """
+    try:
+        return torch.autocast(device_type=device.type, enabled=False)
+    except RuntimeError:
+        # Older PyTorch rejects backends without autocast (e.g. MPS), so there is nothing to disable.
+        return nullcontext()
 
 
 def make_adamw(

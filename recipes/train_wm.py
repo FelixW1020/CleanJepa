@@ -128,6 +128,7 @@ def main() -> None:
             num_samples=256, num_steps=args.history_size + 1, img_size=img_size, action_dim=2, seed=args.seed
         )
         action_dim = dataset.action_dim
+        action_stats = None  # Synthetic actions are not normalized.
     else:
         if not args.data:
             raise SystemExit("Pass --data /path/to/dataset.h5 or --synthetic.")
@@ -141,6 +142,8 @@ def main() -> None:
             return_uint8=(device.type == "cuda"),
         )
         action_dim = dataset.action_dim
+        # Planners output normalized actions; evaluation needs these (A_raw,) stats to undo that.
+        action_stats = {"mean": dataset.act_mean, "std": dataset.act_std}
 
     num_workers = 0 if args.synthetic else args.num_workers
     loader = DataLoader(
@@ -186,10 +189,6 @@ def main() -> None:
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = make_adamw(trainable_params, lr=args.lr, weight_decay=args.weight_decay, device=device)
-    if args.compile != "none":
-        # Compile encoder and predictor submodules cleanly (keeps checkpoint state_dict keys clean)
-        model.encoder = maybe_compile(model.encoder, mode=args.compile)
-        model.predictor = maybe_compile(model.predictor, mode=args.compile)
     total_steps = args.epochs * len(loader)
     warmup_steps = max(1, total_steps // 20)
 
@@ -220,6 +219,12 @@ def main() -> None:
         start_epoch = int(ckpt.get("epoch", 0)) + 1
         global_step = int(ckpt.get("global_step", (start_epoch - 1) * len(loader)))
         print(f"[CleanJepa] resumed from {args.resume} (next epoch={start_epoch}, global_step={global_step})")
+
+    if args.compile != "none":
+        # Compile only after --resume: checkpoints store clean keys, but compiled modules prefix theirs
+        # with `_orig_mod.`, so loading into an already-compiled model would fail.
+        model.encoder = maybe_compile(model.encoder, mode=args.compile)
+        model.predictor = maybe_compile(model.predictor, mode=args.compile)
 
     wandb_run = None
     if args.wandb:
@@ -329,6 +334,7 @@ def main() -> None:
                 "optimizer": optimizer.state_dict(),
                 "scheduler": scheduler.state_dict(),
                 "args": vars(args),
+                "action_stats": action_stats,
                 "epoch": epoch,
                 "global_step": global_step,
             }

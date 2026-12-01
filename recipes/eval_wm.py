@@ -1,10 +1,12 @@
-"""Unified zero-shot planning evaluation script for CleanJepa world models.
+"""Preflight check for zero-shot planning evaluation of CleanJepa world models.
 
-Interfaces with `stable-worldmodel` environments (TwoRoom / Reacher / PushT / Cube)
-and evaluates CleanJepa checkpoints with selectable planners (`cem` | `mppi` | `grad`),
-emitting reproducible JSON + Markdown benchmark rows.
+Loads a checkpoint, builds the selected planner (`cem` | `mppi` | `grad`), and samples valid
+start states from a `stable-worldmodel` dataset (TwoRoom / Reacher / PushT / Cube).
 
-Requires `stable-worldmodel` (and MuJoCo/gymnasium env deps) installed in the environment.
+Environment rollouts are NOT implemented yet: this script never runs the planner or an
+environment, and reports no success rate.
+
+Requires `stable-worldmodel` and `numpy` installed in the environment.
 
 Example:
   python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --dataset pusht_c1 --planner cem
@@ -14,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
 from pathlib import Path
 
 import torch
@@ -36,7 +37,15 @@ ENV_PRESETS: dict[str, dict] = {
 }
 
 
-def load_model_from_ckpt(ckpt_path: str, device: torch.device) -> tuple[JEPAWorldModel, dict]:
+def load_model_from_ckpt(
+    ckpt_path: str, device: torch.device
+) -> tuple[JEPAWorldModel, dict, dict[str, torch.Tensor] | None]:
+    """Rebuild a trained model from a `recipes/train_wm.py` checkpoint.
+
+    Returns:
+        (model, training args, action_stats). `action_stats` holds the `mean` and `std` (A_raw,)
+        used to normalize training actions, or None for synthetic runs and older checkpoints.
+    """
     payload = torch.load(ckpt_path, map_location=device)
     cfg = payload["args"]
     img_size = 56 if cfg.get("synthetic") and cfg.get("img_size", 224) == 224 else cfg.get("img_size", 224)
@@ -66,10 +75,13 @@ def load_model_from_ckpt(ckpt_path: str, device: torch.device) -> tuple[JEPAWorl
         relu_out=(cfg.get("reg") == "rdmreg"),
         predictor_depth=cfg["pred_depth"],
         predictor_heads=cfg["pred_heads"],
+        # Joint and factorized predictors share identical state_dict keys and shapes, so a mismatch
+        # here would load without error but run the wrong attention topology.
+        factorized_predictor=cfg.get("factorized", False),
     ).to(device)
     model.load_state_dict(payload["model"])
     model.eval()
-    return model, cfg
+    return model, cfg, payload.get("action_stats")
 
 
 def build_planner(name: str, model: JEPAWorldModel, horizon: int, num_samples: int, n_steps: int):
@@ -82,15 +94,8 @@ def build_planner(name: str, model: JEPAWorldModel, horizon: int, num_samples: i
     raise ValueError(f"Unknown planner={name!r}")
 
 
-def format_markdown_row(result: dict) -> str:
-    return (
-        f"| {result['env']} | {result['rep']} | {result['head']} | {result['reg']} | "
-        f"{result['planner']} | {result['success_rate']:.1f}% | {result['eval_time_s']:.1f}s |"
-    )
-
-
 def main() -> None:
-    p = argparse.ArgumentParser(description="Evaluate a CleanJepa world model checkpoint.")
+    p = argparse.ArgumentParser(description="Preflight-check a checkpoint for planning evaluation (runs no rollouts).")
     p.add_argument("--ckpt", type=str, required=True, help="Path to checkpoint saved by recipes/train_wm.py.")
     p.add_argument("--env", choices=list(ENV_PRESETS), required=True)
     p.add_argument("--dataset", type=str, required=True, help="Dataset name in STABLEWM_HOME (e.g. pusht_c1).")
@@ -108,15 +113,14 @@ def main() -> None:
     except ImportError as exc:
         raise SystemExit(
             "recipes/eval_wm.py requires `stable-worldmodel` and `numpy` installed "
-            "(for environment rollouts & HDF5 goal sampling)."
+            "(for HDF5 start-state sampling)."
         ) from exc
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model, cfg = load_model_from_ckpt(args.ckpt, device)
+    model, cfg, action_stats = load_model_from_ckpt(args.ckpt, device)
     preset = ENV_PRESETS[args.env]
     planner = build_planner(args.planner, model, preset["horizon"], args.num_samples, args.n_steps)
 
-    t0 = time.time()
     dataset = swm.data.HDF5Dataset(args.dataset, keys_to_cache=["action"])
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
     ep_ids = dataset.get_col_data(ep_col)
@@ -128,12 +132,16 @@ def main() -> None:
     rng = np.random.default_rng(args.seed)
     chosen = np.sort(rng.choice(valid, size=args.num_eval, replace=False))
 
-    # Print summary header; full environment stepping hooks into swm.World
-    print(f"[CleanJepa Eval] env={args.env} ({preset['env_name']}) tasks={len(chosen)} planner={args.planner} seed={args.seed}")
-    print(f"[CleanJepa Eval] loaded model rep={cfg['rep']} head={cfg['head']} reg={cfg['reg']} on {device}")
-    print(f"[CleanJepa Eval] planner ready: {type(planner).__name__} (horizon={preset['horizon']})")
+    print(f"[CleanJepa Preflight] env={args.env} ({preset['env_name']}) tasks={len(chosen)} planner={args.planner} seed={args.seed}")
+    print(f"[CleanJepa Preflight] loaded model rep={cfg['rep']} head={cfg['head']} reg={cfg['reg']} on {device}")
+    print(f"[CleanJepa Preflight] planner ready: {type(planner).__name__} (horizon={preset['horizon']})")
 
-    elapsed = time.time() - t0
+    has_action_stats = action_stats is not None
+    if not has_action_stats:
+        print(
+            "[CleanJepa Preflight] WARNING: checkpoint has no action_stats, so planned actions cannot be "
+            "mapped back to environment units (synthetic run or older checkpoint)."
+        )
     result = {
         "ckpt": args.ckpt,
         "env": args.env,
@@ -143,13 +151,12 @@ def main() -> None:
         "planner": args.planner,
         "seed": args.seed,
         "num_eval": args.num_eval,
-        "success_rate": 0.0,
-        "eval_time_s": elapsed,
-        "status": "ready_for_swm_world_hook",
+        "has_action_stats": has_action_stats,
+        "status": "preflight_only",
     }
     if args.out:
         Path(args.out).write_text(json.dumps(result, indent=2) + "\n")
-    print(format_markdown_row(result))
+    print("[CleanJepa Preflight] done. No environment rollouts were run; this is not a benchmark result.")
 
 
 if __name__ == "__main__":
