@@ -62,10 +62,14 @@ pip install -e ".[dev]"
 
 ## Quickstart
 
-### 1. Instant smoke test (no dataset download required)
+### 1. Instant smoke test & 1-command visual demo (no dataset download required)
 
 ```bash
 python recipes/train_wm.py --synthetic --epochs 2
+
+# "Shakespeare for JEPA": trains LeWM vs No-Reg and renders the latent manifold + 5-step rollout figure
+pip install -e ".[viz]"
+python recipes/demo_manifold.py --epochs 40 --out manifold_demo.png
 ```
 
 ### 2. Train world models on LeWM-compatible HDF5 datasets
@@ -190,7 +194,8 @@ CleanJepa/
 ├── recipes/
 │   ├── train_wm.py          # Composable JEPA World Model training script
 │   ├── eval_wm.py           # Unified zero-shot planning evaluation script
-│   ├── train_ijepa.py       # Minimal I-JEPA training script
+│   ├── demo_manifold.py     # One-command latent manifold & rollout visual demo
+│   ├── train_ijepa.py       # Minimal I-JEPA training script (2D block masking)
 │   └── train_vjepa.py       # Minimal V-JEPA training script
 └── tests/
     └── test_cleanjepa.py    # Fast CPU unit tests for all modules

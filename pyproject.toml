@@ -27,6 +27,10 @@ wm = [
 logging = [
     "wandb>=0.16",
 ]
+viz = [
+    "matplotlib>=3.8",
+    "numpy>=1.24",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.4",
