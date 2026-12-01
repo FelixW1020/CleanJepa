@@ -1,8 +1,14 @@
 """Minimal single-file Video-JEPA (V-JEPA) training recipe with 3D spatiotemporal block masking.
 
 Uses 3D tubelet patchification (`VideoViTEncoder`), contiguous 3D spatiotemporal block masks
-(constant spatial box across temporal tubelets), and a cosine-scheduled EMA target encoder.
+(constant spatial box across temporal tubelets), and a linearly scheduled EMA target encoder.
 Supports both zero-download synthetic clips and HDF5 trajectory datasets (`--data`).
+
+This is a teaching demo, not a reproduction. Without `--data` it trains on random noise, so its loss
+and rank say nothing about learning video. It also differs from the official ViT-L/16 setup:
+  - Masks: one box (about 25% of each frame), instead of two mask groups (8 blocks at 15% spatial
+    scale and 2 blocks at 70%).
+  - Optimization: no learning-rate or weight-decay schedule, and no resume.
 """
 
 from __future__ import annotations
@@ -116,6 +122,9 @@ def main() -> None:
         videos = torch.randn(64, 3, args.num_frames, args.img_size, args.img_size)
         loader = DataLoader(TensorDataset(videos), batch_size=args.batch_size, shuffle=True, drop_last=True)
 
+    if len(loader) == 0:
+        raise SystemExit(f"--batch-size {args.batch_size} is larger than the dataset ({len(loader.dataset)} samples).")
+
     encoder = VideoViTEncoder(
         num_frames=args.num_frames,
         img_size=args.img_size,
@@ -163,7 +172,7 @@ def main() -> None:
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 ctx = enc_run(vid, mask_indices=ctx_idx)
                 pred = pred_run(ctx, ctx_idx, tgt_idx)
-                loss = F.smooth_l1_loss(pred.float(), tgt)
+                loss = F.l1_loss(pred.float(), tgt)  # The official config uses loss_exp = 1 (L1).
 
             opt.zero_grad(set_to_none=True)
             if scaler is not None:
@@ -174,7 +183,7 @@ def main() -> None:
                 loss.backward()
                 opt.step()
 
-            m = EMAEncoder.cosine_momentum(step, total_steps)
+            m = EMAEncoder.linear_momentum(step, total_steps, base=0.998)
             ema.update(encoder, momentum=m)
             step += 1
 

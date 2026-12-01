@@ -4,16 +4,17 @@ Trains a small LeWM (SIGReg) world model vs. an unregularized JEPA baseline on t
 zero-download 2D moving-agent dataset, projects a 20x20 spatial state grid into 2D
 latent space via PCA, and renders a 3-panel figure showing:
   (a) Emergent 2D latent manifold learned by LeWM (no position labels),
-  (b) Representation collapse without anti-collapse regularization,
+  (b) The same projection without anti-collapse regularization. Each panel is scaled separately, so
+      compare the std in the titles: shape and effective rank alone do not reveal collapse,
   (c) 5-step open-loop latent rollouts vs. ground-truth encoded trajectories.
 
 Requires optional `[viz]` extras (`matplotlib`, `numpy`).
 
 Examples:
-  # Full visual demo (~45s on T4 GPU, ~3m on CPU)
+  # Full visual demo (use a GPU; this is slow on CPU)
   python recipes/demo_manifold.py --epochs 40 --out manifold_demo.png
 
-  # Instant CPU smoke check (~3s)
+  # Quick smoke check
   python recipes/demo_manifold.py --epochs 2 --num-samples 128 --grid 8 --out /tmp/demo.png
 """
 
@@ -240,8 +241,8 @@ def main() -> None:
         ax.scatter(pts[:, 0], pts[:, 1], c=rgb, s=s_dot, edgecolors="none", alpha=alpha_dot, zorder=2)
 
     titles = [
-        "(a) Learned latent manifold (LeWM)",
-        "(b) Collapsed manifold (No Reg)",
+        f"(a) LeWM latents (std={diag_l['emb_std'].item():.3f})",
+        f"(b) No-Reg latents (std={diag_n['emb_std'].item():.3f})",
         "(c) 5-step open-loop rollout",
     ]
     for ax, title in zip(axes, titles, strict=True):

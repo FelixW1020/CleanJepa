@@ -34,11 +34,18 @@
 | Family / Variant | Representation | Predictor | Anti-Collapse / Change Reg | Recipe |
 |---|---|---|---|---|
 | **LeWM** *(LeWorldModel)* | CLS (`1` vector/frame) | Causal AdaLN (`direct`) | `SIGReg` | `recipes/train_wm.py --rep cls --reg sigreg` |
-| **LpWM** *(Sparse WM)* | CLS (non-negative ReLU) | Causal AdaLN (`direct`) | `RDMReg` | `recipes/train_wm.py --rep cls --reg rdmreg` |
+| **LpWM** *(Sparse WM)* | CLS (non-negative RepReLU) | Causal AdaLN (`direct`) | `RDMReg` | `recipes/train_wm.py --rep cls --reg rdmreg` |
 | **Token-JEPA** | Patch tokens (`N` tokens/frame) | Block-Causal (`residual` / `direct`) | `SIGReg (framemean / per_position)` | `recipes/train_wm.py --rep patches --head residual --reg sigreg` |
-| **DINO-WM** | Frozen DINOv2 patches | Block-Causal (`direct`) | Raw frozen features as targets (no regularizer needed) | `recipes/train_wm.py --encoder dinov2 --rep patches --no-projector --embed-dim 384 --reg none` |
-| **I-JEPA** | Masked 2D patches | Masked ViT predictor | Cosine `EMAEncoder` | `recipes/train_ijepa.py` |
-| **V-JEPA** | 3D spatiotemporal tubelets | 3D block-masked predictor | Cosine `EMAEncoder` | `recipes/train_vjepa.py` |
+| **DINO-WM-style** | Frozen DINOv2 patches | Block-Causal (`direct`) | Raw frozen features as targets (no regularizer needed) | `recipes/train_wm.py --encoder dinov2 --rep patches --pool 1 --no-projector --embed-dim 384 --reg none` |
+| **I-JEPA-style** *(demo)* | Masked 2D patches | Masked ViT predictor | Linear `EMAEncoder` | `recipes/train_ijepa.py` |
+| **V-JEPA-style** *(demo)* | 3D spatiotemporal tubelets | 3D block-masked predictor | Linear `EMAEncoder` | `recipes/train_vjepa.py` |
+
+These are implementations, not benchmark reproductions: no task success rates have been published yet. Known differences from the papers and official code:
+
+- **LeWM**: the projectors use SiLU (official: GELU), and training defaults to 10 epochs with a per-step LR schedule (official: 100 epochs, scheduler interval set to `epoch`).
+- **LpWM**: uses the published sliced 2-Wasserstein loss, rectified Laplace target, and RepReLU. The projectors have two linear layers (paper: three-layer projectors). The default weight of 0.5 comes from the official README command.
+- **DINO-WM-style**: predicts raw, unpooled DINOv2 patches, but conditions on actions through AdaLN, has no proprioception, and uses a BatchNorm MLP prediction head.
+- **I-JEPA-style / V-JEPA-style**: teaching demos with simplified masks. Both train on random noise by default, so their loss says nothing about representation quality. See each recipe's docstring.
 
 ---
 
@@ -76,7 +83,7 @@ python recipes/demo_manifold.py --epochs 40 --out manifold_demo.png
 
 ```bash
 # Original LeWM (CLS + SIGReg, with AMP + torch.compile)
-python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg --amp bf16 --compile default
+python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg --amp bf16 --compile default --save-dir runs/pusht_lewm
 
 # LpWM-style non-negative sparse world model (RDMReg)
 python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --reg rdmreg
@@ -85,10 +92,12 @@ python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --reg rdmreg
 python recipes/train_wm.py --data /path/to/tworoom_c1.h5 --rep patches --head residual --reg sigreg --sigreg-token-mode framemean
 
 # DINO-WM (predicts raw frozen DINOv2 patch features; 384 = ViT-S/14 feature size)
-python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --head direct --no-projector --embed-dim 384 --reg none
+python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --pool 1 --head direct --no-projector --embed-dim 384 --reg none
 ```
 
-### 3. Train I-JEPA & V-JEPA
+### 3. Run the I-JEPA-style & V-JEPA-style demos
+
+Both run on random noise by default and only show the training loop. Pass `--data` to `train_vjepa.py` to use real trajectories.
 
 ```bash
 python recipes/train_ijepa.py
@@ -97,7 +106,7 @@ python recipes/train_vjepa.py
 
 ### 4. Planning evaluation preflight (CEM / MPPI / Gradient Planner)
 
-`eval_wm.py` checks that a checkpoint, planner, and dataset load correctly. Environment rollouts are **not implemented yet**, so it does not report a success rate.
+`eval_wm.py` loads a checkpoint, builds a planner, samples start states, and checks that the action dimensions and frameskip match the dataset and environment preset. It requires `pip install 'stable-worldmodel[env]'`. It does not run the planner. Environment rollouts are **not implemented yet**, so it does not report a success rate.
 
 ```bash
 python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --dataset pusht_c1 --planner cem
@@ -143,15 +152,17 @@ A few subtle details that make or break JEPA world models (baked directly into `
 
 ### 1. Emergent Latent Geometry & Open-Loop Rollout
 
-2D PCA projection of a 20×20 spatial grid of world states encoded by **LeWM (`SIGReg`)** vs. unregularized JEPA (`SyntheticTrajectoryDataset`, `N=4096`, `45 epochs`, `Tesla T4`):
+2D PCA projection of a 20×20 spatial grid of world states encoded by **LeWM (`SIGReg`)** vs. unregularized JEPA (`SyntheticTrajectoryDataset`, `N=4096`, `45 epochs`, `Tesla T4`). This figure predates the current default SIGReg quadrature, and its seed and commit were not recorded:
 
 <p align="center">
   <img src="assets/showcase_latent_geometry.png" width="100%" alt="Emergent Latent Manifold and Open-Loop Rollout" />
 </p>
 
-> *(a) `LeWM` unfolds the 2D physical world into a smooth, topologically coherent latent manifold with no position labels; (b) without anti-collapse regularization, the manifold tears and collapses into tangled clusters; (c) 5-step open-loop latent rollouts (dashed) track ground-truth encoded trajectories (solid) without observing intermediate frames.*
+> *A qualitative illustration, not a benchmark. Panels (a) and (b) are scaled separately, so the figure hides how much the unregularized embeddings shrink. A 2D PCA projection also cannot show the full latent topology. In (c), 5-step open-loop rollouts (dashed) are compared with encoded trajectories (solid); some visibly miss their endpoints.*
 
 ### 2. Speed-of-Light (SOL) Acceleration (Tesla T4)
+
+> **Historical result, not currently reproducible.** The benchmark script, raw logs, commit, seed, and software versions were not recorded. It also predates the FP32 regularizer fix and the current SIGReg quadrature. Do not compare it with current code.
 
 LeWM ViT-Tiny (`224×224`, `patch=14`, `D=192`, `enc=12L`, `pred=6L`, `B=32`, `T=4`, `1.34 TFLOPs/step` fwd+bwd; measured T4 FP16 GEMM peak `21.9 TFLOPS`, FP16 SOL ceiling `61.4 ms/step`):
 
@@ -184,11 +195,12 @@ CleanJepa/
 │   │   ├── sigreg.py        # SIGReg (LeJEPA / LeWM)
 │   │   ├── rdmreg.py        # RDMReg (Rectified LpJEPA / LpWM)
 │   │   ├── vicreg.py        # VICReg (variance + covariance)
-│   │   └── ema.py           # Cosine-scheduled EMA target encoder
+│   │   └── ema.py           # EMA target encoder (linear momentum schedule)
 │   ├── planners/
 │   │   ├── cem.py           # Batched Cross-Entropy Method (CEM) planner
 │   │   ├── mppi.py          # Batched MPPI planner
 │   │   └── grad.py          # Differentiable gradient-based latent planner
+│   ├── _utils.py            # Internal helper (temporary eval mode)
 │   ├── accel.py             # Pure-PyTorch acceleration primitives (TF32, fused AdamW, compile)
 │   ├── metrics.py           # Latent collapse diagnostics (effective rank, std, rollout MSE)
 │   └── data/

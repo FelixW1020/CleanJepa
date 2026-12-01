@@ -20,8 +20,8 @@ Examples:
   # Patch-token residual world model with frame-mean SIGReg
   python recipes/train_wm.py --data /path/to/tworoom_c1.h5 --rep patches --head residual --reg sigreg --sigreg-token-mode framemean
 
-  # DINO-WM: predict raw frozen DINOv2 features, which cannot collapse (no projector or regularizer)
-  python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --no-projector --embed-dim 384 --reg none
+  # DINO-WM-style: predict raw frozen DINOv2 features, which cannot collapse (no projector or regularizer)
+  python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --pool 1 --no-projector --embed-dim 384 --reg none
 """
 
 from __future__ import annotations
@@ -51,27 +51,28 @@ from cleanjepa import (
 )
 from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
 
-# Settings that can change what a checkpoint computes without changing any parameter shapes, so a
-# strict load_state_dict cannot catch a mismatch. Maps each name to its value in older checkpoints.
-RESUME_KEYS = {
-    "encoder": "vit",
-    "rep": "cls",
-    "head": "direct",
-    "pool": 2,
-    "enc_heads": 3,
-    "factorized": False,
-    "no_projector": False,
-    "reg": "sigreg",
-}
+# Settings that may differ when resuming, because they do not change the experiment. The dataset file
+# may move; its action statistics and number of steps per epoch are compared instead.
+RESUME_FREE_ARGS = {
+    "data", "num_workers", "compile", "save_dir", "resume", "log_every", "wandb", "wandb_project", "run_name",
+}  # fmt: skip
+# Values that checkpoints saved before these flags existed were trained with.
+LEGACY_ARGS = {"factorized": False, "no_projector": False, "sigreg_quadrature": "hermite"}
+# Settings that only matter for one regularizer.
+REG_ARGS = {
+    "sigreg_token_mode": "sigreg", "sigreg_quadrature": "sigreg", "rdm_p": "rdmreg", "rdm_mu": "rdmreg",
+}  # fmt: skip
+DEFAULT_REG_WEIGHT = {"sigreg": 0.09, "rdmreg": 0.5, "vicreg": 0.09, "none": 0.0}
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Train a composable JEPA World Model.")
     # Data
-    p.add_argument("--data", type=str, default=None, help="Path to HDF5 trajectory file (e.g. pusht_c1.h5).")
-    p.add_argument("--synthetic", action="store_true", help="Use fast synthetic moving-square dataset.")
-    p.add_argument("--img-size", type=int, default=224)
-    p.add_argument("--patch-size", type=int, default=14)
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--data", type=str, default=None, help="Path to HDF5 trajectory file (e.g. pusht_c1.h5).")
+    source.add_argument("--synthetic", action="store_true", help="Use fast synthetic moving-square dataset.")
+    p.add_argument("--img-size", type=int, default=None, help="Default: 224, or 56 with --synthetic.")
+    p.add_argument("--patch-size", type=int, default=None, help="Default: 14, or 7 with --synthetic.")
     p.add_argument("--history-size", type=int, default=3)
     p.add_argument("--frameskip", type=int, default=5)
     # Architecture / composition
@@ -89,9 +90,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--factorized", action="store_true", help="Use factorized space-time attention in TokenPredictor.")
     # Regularizers
     p.add_argument("--reg", choices=["sigreg", "rdmreg", "vicreg", "none"], default="sigreg")
-    p.add_argument("--reg-weight", type=float, default=0.09)
+    p.add_argument("--reg-weight", type=float, default=None, help=f"Default per regularizer: {DEFAULT_REG_WEIGHT}.")
     p.add_argument("--sigreg-token-mode", choices=["framemean", "per_position"], default="framemean")
-    p.add_argument("--rdm-shift", type=float, default=-0.5)
+    p.add_argument("--sigreg-quadrature", choices=["trapezoid", "hermite"], default="trapezoid")
+    p.add_argument("--rdm-p", type=float, default=1.0, help="RDMReg target shape: 1 = rectified Laplace (LpWM), 2 = Gaussian.")
+    p.add_argument("--rdm-mu", type=float, default=0.0, help="RDMReg target mean before rectification.")
     # Optimization & runtime
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=128)
@@ -109,7 +112,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--wandb", action="store_true", help="Log metrics to Weights & Biases (requires `wandb`).")
     p.add_argument("--wandb-project", type=str, default="cleanjepa")
     p.add_argument("--run-name", type=str, default=None)
-    return p.parse_args()
+    args = p.parse_args()
+
+    # Resolve defaults here so that checkpoints record the values that were actually used.
+    if args.img_size is None:
+        args.img_size = 56 if args.synthetic else 224
+    if args.patch_size is None:
+        args.patch_size = 7 if args.synthetic else 14
+    if args.reg_weight is None:
+        args.reg_weight = DEFAULT_REG_WEIGHT[args.reg]
+    return args
 
 
 def _resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, bool]:
@@ -131,6 +143,42 @@ def _append_jsonl(path: Path, record: dict[str, float | int]) -> None:
         f.write(json.dumps(record) + "\n")
 
 
+def check_resume(
+    ckpt: dict, args: argparse.Namespace, action_stats: dict[str, torch.Tensor] | None, steps_per_epoch: int
+) -> None:
+    """Refuse to resume if any setting or dataset property would change the experiment.
+
+    Most mismatches would not crash: the optimizer state silently overrides a new --lr, and a new
+    --epochs reshapes the LR schedule that is already in progress.
+    """
+    for key, current in vars(args).items():
+        if key in RESUME_FREE_ARGS or REG_ARGS.get(key, args.reg) != args.reg:
+            continue
+        saved = ckpt["args"].get(key, LEGACY_ARGS.get(key, "<not recorded>"))
+        if saved != current:
+            raise SystemExit(f"--resume mismatch: checkpoint has {key}={saved!r}, but this run has {key}={current!r}.")
+
+    saved_steps = ckpt.get("steps_per_epoch", steps_per_epoch)
+    if saved_steps != steps_per_epoch:
+        raise SystemExit(f"--resume mismatch: checkpoint has {saved_steps} steps per epoch, this run has {steps_per_epoch}.")
+    saved_stats = ckpt.get("action_stats")
+    if saved_stats is not None and action_stats is not None:
+        if any(not torch.equal(saved_stats[k].cpu(), action_stats[k].cpu()) for k in ("mean", "std")):
+            raise SystemExit("--resume mismatch: the dataset's action statistics differ from the checkpoint's.")
+
+
+def prepare_save_dir(save_dir: Path, resume: str | None, global_step: int) -> None:
+    """Keep each run's outputs separate, and drop rows that a resumed run will log again."""
+    metrics = save_dir / "metrics.jsonl"
+    if resume is not None and Path(resume).resolve().parent == save_dir.resolve():
+        if metrics.exists():
+            rows = [line for line in metrics.read_text(encoding="utf-8").splitlines() if line.strip()]
+            kept = [line for line in rows if json.loads(line)["step"] <= global_step]
+            metrics.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+    elif metrics.exists() or any(save_dir.glob("epoch_*.pt")):
+        raise SystemExit(f"--save-dir {save_dir} already contains another run. Use a new directory.")
+
+
 def main() -> None:
     args = parse_args()
     torch.manual_seed(args.seed)
@@ -138,19 +186,14 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp, amp_dtype, use_scaler = _resolve_amp(args.amp, device)
 
+    img_size, patch_size = args.img_size, args.patch_size
     if args.synthetic:
-        img_size = 56 if args.img_size == 224 else args.img_size
-        patch_size = 7 if args.patch_size == 14 else args.patch_size
         dataset = SyntheticTrajectoryDataset(
             num_samples=256, num_steps=args.history_size + 1, img_size=img_size, action_dim=2, seed=args.seed
         )
         action_dim = dataset.action_dim
         action_stats = None  # Synthetic actions are not normalized.
     else:
-        if not args.data:
-            raise SystemExit("Pass --data /path/to/dataset.h5 or --synthetic.")
-        img_size = args.img_size
-        patch_size = args.patch_size
         dataset = HDF5TrajectoryDataset(
             args.data,
             num_steps=args.history_size + 1,
@@ -203,9 +246,9 @@ def main() -> None:
     ).to(device)
 
     if args.reg == "sigreg":
-        reg_fn = SIGReg(token_mode=args.sigreg_token_mode).to(device)
+        reg_fn = SIGReg(token_mode=args.sigreg_token_mode, quadrature=args.sigreg_quadrature).to(device)
     elif args.reg == "rdmreg":
-        reg_fn = RDMReg(shift=args.rdm_shift).to(device)
+        reg_fn = RDMReg(p=args.rdm_p, mu=args.rdm_mu).to(device)
     elif args.reg == "vicreg":
         reg_fn = VICReg().to(device)
     else:
@@ -235,10 +278,7 @@ def main() -> None:
     global_step = 0
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
-        for key, old_default in RESUME_KEYS.items():
-            saved, current = ckpt["args"].get(key, old_default), getattr(args, key)
-            if saved != current:
-                raise SystemExit(f"--resume mismatch: checkpoint has {key}={saved!r}, but this run has {key}={current!r}.")
+        check_resume(ckpt, args, action_stats, len(loader))
         model.load_state_dict(ckpt["model"])
         if "optimizer" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer"])
@@ -255,6 +295,9 @@ def main() -> None:
         # with `_orig_mod.`, so loading into an already-compiled model would fail.
         model.encoder = maybe_compile(model.encoder, mode=args.compile)
         model.predictor = maybe_compile(model.predictor, mode=args.compile)
+
+    if args.save_dir:
+        prepare_save_dir(Path(args.save_dir), args.resume, global_step)
 
     wandb_run = None
     if args.wandb:
@@ -319,6 +362,7 @@ def main() -> None:
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(trainable_params, args.grad_clip)
                 optimizer.step()
+            lr_used = scheduler.get_last_lr()[0]  # Read before scheduler.step() moves to the next step's LR.
             scheduler.step()
             global_step += 1
 
@@ -326,11 +370,10 @@ def main() -> None:
                 diag = latent_diagnostics(emb)
                 merged = {**reg_stats, **diag}
                 extra = " ".join(f"{k}={v.item():.3f}" for k, v in merged.items())
-                lr_now = scheduler.get_last_lr()[0]
                 print(
                     f"epoch {epoch:02d}/{args.epochs} step {step:04d}/{len(loader)} | "
                     f"loss={loss.item():.4f} pred={pred_loss.item():.4f} {args.reg}={reg_loss.item():.4f} "
-                    f"lr={lr_now:.2e} {extra}"
+                    f"lr={lr_used:.2e} {extra}"
                 )
                 record: dict[str, float | int] = {
                     "epoch": epoch,
@@ -338,7 +381,7 @@ def main() -> None:
                     "loss": round(loss.item(), 6),
                     "pred_loss": round(pred_loss.item(), 6),
                     "reg_loss": round(reg_loss.item(), 6),
-                    "lr": lr_now,
+                    "lr": lr_used,
                     **{k: round(v.item(), 6) for k, v in merged.items()},
                 }
                 if metrics_path is not None:
@@ -349,7 +392,9 @@ def main() -> None:
         dt = time.time() - t0
         roll_str = ""
         if last_pixels is not None and last_actions is not None:
+            # This is the last training batch, not held-out data, so label the metrics accordingly.
             roll = rollout_mse(model, last_pixels, last_actions, init_steps=1)
+            roll = {f"train_{k}": v for k, v in roll.items()}
             roll_str = " | " + " ".join(f"{k}={v.item():.4f}" for k, v in roll.items())
             epoch_record: dict[str, float | int] = {
                 "epoch": epoch,
@@ -372,6 +417,8 @@ def main() -> None:
                 "scheduler": scheduler.state_dict(),
                 "args": vars(args),
                 "action_stats": action_stats,
+                "steps_per_epoch": len(loader),
+                "args_resolved": True,  # Older checkpoints stored unresolved --synthetic image sizes.
                 "epoch": epoch,
                 "global_step": global_step,
             }

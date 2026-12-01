@@ -1,6 +1,13 @@
 """Minimal single-file Image-JEPA (I-JEPA) training recipe with 2D block masking & EMA target encoder.
 
 Demonstrates masked latent prediction on contiguous 2D spatial target blocks without pixel reconstruction.
+
+This is a teaching demo, not a reproduction: it trains on random noise, so its loss and rank say
+nothing about learning images. It also differs from the official ViT-H/14 setup:
+  - Masks: one square target (about 25% of patches) and all other patches as context, instead of four
+    targets (15-20% each) and a separate 85-100% context block with the targets removed.
+  - Encoder: includes a CLS token; the official encoder has none.
+  - Optimization: no learning-rate or weight-decay schedule, and no resume.
 """
 
 from __future__ import annotations
@@ -102,6 +109,9 @@ def main() -> None:
     images = torch.randn(128, 3, args.img_size, args.img_size)
     loader = DataLoader(TensorDataset(images), batch_size=args.batch_size, shuffle=True, drop_last=True)
 
+    if len(loader) == 0:
+        raise SystemExit(f"--batch-size {args.batch_size} is larger than the dataset ({len(loader.dataset)} samples).")
+
     encoder = ViTEncoder(
         img_size=args.img_size,
         patch_size=args.patch_size,
@@ -151,7 +161,7 @@ def main() -> None:
                 loss.backward()
                 opt.step()
 
-            m = EMAEncoder.cosine_momentum(step, total_steps)
+            m = EMAEncoder.linear_momentum(step, total_steps, base=0.996)
             ema.update(encoder, momentum=m)
             step += 1
 

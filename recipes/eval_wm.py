@@ -6,7 +6,7 @@ start states from a `stable-worldmodel` dataset (TwoRoom / Reacher / PushT / Cub
 Environment rollouts are NOT implemented yet: this script never runs the planner or an
 environment, and reports no success rate.
 
-Requires `stable-worldmodel` and `numpy` installed in the environment.
+Requires `pip install 'stable-worldmodel[env]'`; the base package alone lacks OpenCV (`cv2`).
 
 Example:
   python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --dataset pusht_c1 --planner cem
@@ -33,7 +33,7 @@ ENV_PRESETS: dict[str, dict] = {
     "tworoom": {"env_name": "swm/TwoRoom-v1", "horizon": 5, "action_block": 5, "eval_budget": 50, "goal_offset": 25},
     "reacher": {"env_name": "swm/ReacherDMControl-v0", "horizon": 5, "action_block": 5, "eval_budget": 50, "goal_offset": 25},
     "pusht": {"env_name": "swm/PushT-v1", "horizon": 5, "action_block": 5, "eval_budget": 50, "goal_offset": 25},
-    "cube": {"env_name": "swm/OGBenchCube-v0", "horizon": 5, "action_block": 5, "eval_budget": 50, "goal_offset": 25},
+    "cube": {"env_name": "swm/OGBCube-v0", "horizon": 5, "action_block": 5, "eval_budget": 50, "goal_offset": 25},
 }
 
 
@@ -48,8 +48,11 @@ def load_model_from_ckpt(
     """
     payload = torch.load(ckpt_path, map_location=device)
     cfg = payload["args"]
-    img_size = 56 if cfg.get("synthetic") and cfg.get("img_size", 224) == 224 else cfg.get("img_size", 224)
-    patch_size = 7 if cfg.get("synthetic") and cfg.get("patch_size", 14) == 14 else cfg.get("patch_size", 14)
+    img_size, patch_size = cfg.get("img_size", 224), cfg.get("patch_size", 14)
+    if cfg.get("synthetic") and not payload.get("args_resolved", False):
+        # Older synthetic runs replaced these two default values without recording it.
+        img_size = 56 if img_size == 224 else img_size
+        patch_size = 7 if patch_size == 14 else patch_size
 
     if cfg.get("encoder", "vit") == "dinov2":
         encoder = FrozenDINOv2Encoder(model_name=cfg.get("dinov2_model", "dinov2_vits14"), img_size=img_size)
@@ -95,6 +98,18 @@ def build_planner(name: str, model: JEPAWorldModel, horizon: int, num_samples: i
     raise ValueError(f"Unknown planner={name!r}")
 
 
+def check_compatible(cfg: dict, action_dim: int, raw_action_dim: int, action_block: int) -> None:
+    """Reject checkpoints whose actions cannot drive the chosen environment."""
+    if cfg.get("synthetic"):
+        raise SystemExit("This checkpoint was trained on synthetic data, so it cannot be evaluated in an environment.")
+    if cfg["frameskip"] != action_block:
+        raise SystemExit(f"Checkpoint frameskip={cfg['frameskip']} does not match the environment's action_block={action_block}.")
+    if action_dim != raw_action_dim * action_block:
+        raise SystemExit(
+            f"Checkpoint action_dim={action_dim} does not match the dataset: {raw_action_dim} x {action_block}."
+        )
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Preflight-check a checkpoint for planning evaluation (runs no rollouts).")
     p.add_argument("--ckpt", type=str, required=True, help="Path to checkpoint saved by recipes/train_wm.py.")
@@ -113,8 +128,8 @@ def main() -> None:
         import stable_worldmodel as swm
     except ImportError as exc:
         raise SystemExit(
-            "recipes/eval_wm.py requires `stable-worldmodel` and `numpy` installed "
-            "(for HDF5 start-state sampling)."
+            "recipes/eval_wm.py could not import its dependencies. Run: "
+            f"pip install 'stable-worldmodel[env]' (import error: {exc})"
         ) from exc
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -124,12 +139,16 @@ def main() -> None:
 
     dataset = swm.data.HDF5Dataset(args.dataset, keys_to_cache=["action"])
     ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
+    raw_action_dim = int(dataset.get_col_data("action").shape[-1])
+    check_compatible(cfg, model.action_encoder.net[0].in_features, raw_action_dim, preset["action_block"])
     ep_ids = dataset.get_col_data(ep_col)
     steps = dataset.get_col_data("step_idx")
 
-    # Identify valid starting transitions with at least goal_offset remaining steps
+    # A start is valid if its goal frame, goal_offset steps later, is still in the episode (as in LeWM).
     max_step_by_ep = {int(e): int(steps[ep_ids == e].max()) for e in np.unique(ep_ids)}
-    valid = np.nonzero([int(s) <= max_step_by_ep[int(e)] - preset["goal_offset"] - 1 for e, s in zip(ep_ids, steps, strict=True)])[0]
+    valid = np.nonzero([int(s) <= max_step_by_ep[int(e)] - preset["goal_offset"] for e, s in zip(ep_ids, steps, strict=True)])[0]
+    if len(valid) < args.num_eval:
+        raise SystemExit(f"Only {len(valid)} valid start states, but --num-eval is {args.num_eval}.")
     rng = np.random.default_rng(args.seed)
     chosen = np.sort(rng.choice(valid, size=args.num_eval, replace=False))
 
@@ -141,7 +160,7 @@ def main() -> None:
     if not has_action_stats:
         print(
             "[CleanJepa Preflight] WARNING: checkpoint has no action_stats, so planned actions cannot be "
-            "mapped back to environment units (synthetic run or older checkpoint)."
+            "mapped back to environment units (older checkpoint)."
         )
     result = {
         "ckpt": args.ckpt,

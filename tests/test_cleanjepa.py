@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
@@ -34,7 +35,8 @@ from cleanjepa import (
     maybe_compile,
     rollout_mse,
 )
-from cleanjepa.data import SyntheticTrajectoryDataset
+from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
+from cleanjepa.models.predictor import rep_relu
 
 
 def _tiny_encoder():
@@ -322,7 +324,8 @@ class _NormalizedDataset(SyntheticTrajectoryDataset):
     act_std = torch.tensor([3.0, 4.0])
 
     def __init__(self, path, num_steps, frameskip, img_size, return_uint8):
-        super().__init__(num_samples=16, num_steps=num_steps, img_size=img_size)
+        # Two raw action dimensions per frame; the moving square only uses the first two values.
+        super().__init__(num_samples=16, num_steps=num_steps, img_size=img_size, action_dim=2 * frameskip)
 
 
 class _FakeCompiled(torch.nn.Module):
@@ -369,7 +372,7 @@ def test_train_resume_compiled_and_save_action_stats(monkeypatch, tmp_path):
     monkeypatch.setattr(train_wm, "maybe_compile", lambda module, mode: _FakeCompiled(module))
     common = ["--data", "unused.h5", "--compile", "default", "--save-dir", str(tmp_path)]
 
-    _train(monkeypatch, train_wm, *common, "--epochs", "1")
+    _train(monkeypatch, train_wm, *common, "--epochs", "2")
     first = tmp_path / "epoch_01.pt"
     _train(monkeypatch, train_wm, *common, "--epochs", "2", "--resume", str(first))
 
@@ -394,7 +397,7 @@ def test_eval_restores_predictor_topology(monkeypatch, tmp_path, factorized):
 
     # Checkpoints written before these fields existed must still load.
     ckpt = torch.load(path, map_location="cpu")
-    del ckpt["action_stats"], ckpt["args"]["factorized"]
+    del ckpt["action_stats"], ckpt["args"]["factorized"], ckpt["args_resolved"]
     torch.save(ckpt, path)
     model, _, stats = eval_wm.load_model_from_ckpt(str(path), torch.device("cpu"))
     assert model.predictor.factorized is False
@@ -403,33 +406,50 @@ def test_eval_restores_predictor_topology(monkeypatch, tmp_path, factorized):
 
 def test_eval_preflight_reports_no_benchmark_result(monkeypatch, tmp_path, capsys):
     np = pytest.importorskip("numpy")
-    _train(monkeypatch, _load_recipe("train_wm"), "--synthetic", "--epochs", "1", "--save-dir", str(tmp_path))
+    train_wm = _load_recipe("train_wm")
+    monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
+    _train(monkeypatch, train_wm, "--data", "unused.h5", "--epochs", "1", "--save-dir", str(tmp_path / "real"))
+    _train(monkeypatch, train_wm, "--synthetic", "--epochs", "1", "--save-dir", str(tmp_path / "synthetic"))
 
     class FakeDataset:
-        column_names = ["episode_idx", "step_idx"]
+        """One 27-step episode, so only steps 0 and 1 have a goal 25 steps later."""
+
+        column_names = ["episode_idx", "step_idx", "action"]
 
         def __init__(self, name, keys_to_cache):
             pass
 
         def get_col_data(self, col):
-            return np.zeros(40, dtype=int) if col == "episode_idx" else np.arange(40)
+            return {"episode_idx": np.zeros(27, int), "step_idx": np.arange(27), "action": np.zeros((27, 2))}[col]
 
     swm = types.ModuleType("stable_worldmodel")
     swm.data = types.SimpleNamespace(HDF5Dataset=FakeDataset)
     monkeypatch.setitem(sys.modules, "stable_worldmodel", swm)
-    out = tmp_path / "result.json"
-    argv = ["eval_wm.py", "--ckpt", str(tmp_path / "epoch_01.pt"), "--env", "pusht", "--dataset", "fake"]
-    monkeypatch.setattr(sys, "argv", [*argv, "--num-eval", "2", "--out", str(out)])
-    capsys.readouterr()
-    _load_recipe("eval_wm").main()
+    eval_wm, out = _load_recipe("eval_wm"), tmp_path / "result.json"
 
+    def run(run_name, num_eval):
+        argv = ["eval_wm.py", "--ckpt", str(tmp_path / run_name / "epoch_01.pt"), "--env", "pusht", "--dataset", "fake"]
+        monkeypatch.setattr(sys, "argv", [*argv, "--num-eval", num_eval, "--out", str(out)])
+        eval_wm.main()
+
+    capsys.readouterr()
+    run("real", "2")
     result = json.loads(out.read_text())
     assert result["status"] == "preflight_only"
-    assert result["has_action_stats"] is False
+    assert result["has_action_stats"] is True
     assert "success_rate" not in result and "eval_time_s" not in result
     stdout = capsys.readouterr().out
     assert "No environment rollouts were run" in stdout
     assert "%" not in stdout
+
+    with pytest.raises(SystemExit, match="Only 2 valid start states"):
+        run("real", "3")
+    with pytest.raises(SystemExit, match="synthetic"):
+        run("synthetic", "2")
+    with pytest.raises(SystemExit, match="frameskip"):
+        eval_wm.check_compatible({"frameskip": 1}, action_dim=10, raw_action_dim=2, action_block=5)
+    with pytest.raises(SystemExit, match="action_dim"):
+        eval_wm.check_compatible({"frameskip": 5}, action_dim=10, raw_action_dim=3, action_block=5)
 
 
 TINY_MODEL = {
@@ -523,12 +543,62 @@ def test_resume_matches_uninterrupted_run(monkeypatch, tmp_path, num_workers):
     assert all(torch.equal(full[k], resumed[k]) for k in full)
 
 
-def test_resume_rejects_silent_architecture_mismatch(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "changed", [["--factorized"], ["--lr", "0.01"], ["--epochs", "3"], ["--seed", "1"], ["--sigreg-quadrature", "hermite"]]
+)
+def test_resume_rejects_changed_experiment(monkeypatch, tmp_path, changed):
     train_wm = _load_recipe("train_wm")
-    common = ["--synthetic", "--rep", "patches", "--save-dir", str(tmp_path)]
-    _train(monkeypatch, train_wm, *common, "--epochs", "1")
-    with pytest.raises(SystemExit, match="factorized"):
-        _train(monkeypatch, train_wm, *common, "--epochs", "2", "--factorized", "--resume", str(tmp_path / "epoch_01.pt"))
+    args = ["--synthetic", "--rep", "patches", "--epochs", "2"]
+    _train(monkeypatch, train_wm, *args, "--save-dir", str(tmp_path))
+    key = changed[0].removeprefix("--").replace("-", "_")
+    with pytest.raises(SystemExit, match=f"mismatch.*{key}"):
+        _train(monkeypatch, train_wm, *args, *changed, "--resume", str(tmp_path / "epoch_01.pt"))
+
+
+def test_resume_treats_old_sigreg_checkpoints_as_hermite(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    args = ["--synthetic", "--epochs", "2", "--sigreg-quadrature", "hermite"]
+    _train(monkeypatch, train_wm, *args, "--save-dir", str(tmp_path / "old"))
+    path = tmp_path / "old" / "epoch_01.pt"
+    ckpt = torch.load(path, map_location="cpu")
+    del ckpt["args"]["sigreg_quadrature"]
+    torch.save(ckpt, path)
+    with pytest.raises(SystemExit, match="sigreg_quadrature"):
+        _train(monkeypatch, train_wm, *args[:-2], "--resume", str(path))
+    _train(monkeypatch, train_wm, *args, "--resume", str(path), "--save-dir", str(tmp_path / "new"))
+    assert (tmp_path / "new" / "epoch_02.pt").exists()
+
+
+def test_save_dir_keeps_runs_separate(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    args = ["--synthetic", "--epochs", "2", "--save-dir", str(tmp_path)]
+    _train(monkeypatch, train_wm, *args)
+    metrics = tmp_path / "metrics.jsonl"
+    first = [json.loads(line) for line in metrics.read_text().splitlines()]
+    with pytest.raises(SystemExit, match="another run"):
+        _train(monkeypatch, train_wm, *args)
+    _train(monkeypatch, train_wm, *args, "--resume", str(tmp_path / "epoch_01.pt"))
+    resumed = [json.loads(line) for line in metrics.read_text().splitlines()]
+    assert [(row["epoch"], row["step"]) for row in resumed] == [(row["epoch"], row["step"]) for row in first]
+    # The logged LR is the one the step used, so the final step's LR is not yet 0.
+    assert all(row["lr"] > 0 for row in resumed if "lr" in row)
+    assert any("train_rollout_mse_mean" in row for row in resumed)
+
+
+def test_synthetic_keeps_explicit_sizes_and_data_sources_are_exclusive(monkeypatch):
+    train_wm = _load_recipe("train_wm")
+
+    def parse(*argv):
+        monkeypatch.setattr(sys, "argv", ["train_wm.py", *argv])
+        args = train_wm.parse_args()
+        return args.img_size, args.patch_size
+
+    assert parse("--synthetic") == (56, 7)
+    assert parse("--synthetic", "--img-size", "224", "--patch-size", "14") == (224, 14)
+    assert parse("--data", "x.h5") == (224, 14)
+    for argv in (["--synthetic", "--data", "x.h5"], []):
+        with pytest.raises(SystemExit):
+            parse(*argv)
 
 
 def test_train_without_projector_or_regularizer_restores_in_eval(monkeypatch, tmp_path):
@@ -583,3 +653,139 @@ def test_ddp_sigreg_gradient_matches_full_batch(tmp_path):
         for proc in procs:
             proc.kill()
     assert all(proc.returncode == 0 for proc in procs), "\n".join(e[-2000:] for e in errors)
+
+
+def _exact_epps_pulley(x):
+    """Closed form of n * integral |phi_hat(t) - exp(-t^2/2)|^2 exp(-t^2/2) dt for 1D samples (n,)."""
+    x = x.double()
+    pairwise = (-(x[:, None] - x[None]).square() / 2).exp().mean()
+    cross = (-x.square() / 4).exp().mean() / math.sqrt(2)
+    return (len(x) * math.sqrt(2 * math.pi) * (pairwise - 2 * cross + 1 / math.sqrt(3))).item()
+
+
+def test_default_sigreg_matches_closed_form():
+    torch.manual_seed(0)
+    noise = torch.randn(1024)
+    for scale in (0.0, 0.5, 2.0, 5.0):
+        x = scale * noise
+        assert SIGReg(num_proj=1)(x[:, None]).item() == pytest.approx(_exact_epps_pulley(x), rel=0.03)
+    # The 7-node Hermite rule scored this strongly non-Gaussian mixture as if it were N(0, 1).
+    mixture = noise + 15.23 * torch.randint(-1, 2, (1024,))
+    assert SIGReg(num_proj=1)(mixture[:, None]).item() == pytest.approx(_exact_epps_pulley(mixture), rel=0.15)
+
+
+def test_rdmreg_target_and_loss():
+    torch.manual_seed(0)
+    device = torch.device("cpu")
+    # Rectified Laplace and Gaussian: half the samples are 0 and E[x^2] is half the unit variance.
+    for p in (1.0, 2.0):
+        target = RDMReg(p=p).sample_target((200_000,), device)
+        assert (target == 0).float().mean().item() == pytest.approx(0.5, abs=0.01)
+        assert target.square().mean().item() == pytest.approx(0.5, abs=0.02)
+    assert RDMReg().sigma == pytest.approx(math.sqrt(0.5))
+    assert RDMReg(p=2.0).sigma == pytest.approx(1.0)
+
+    # Tokens drawn from the target score far better than collapsed ones, with or without a patch axis.
+    reg = RDMReg(num_proj=64)
+    for shape in ((256, 32), (256, 2, 32), (256, 2, 4, 32)):
+        matched, collapsed = reg.sample_target(shape, device), torch.zeros(shape)
+        assert reg(matched)[0].item() < 0.1 * reg(collapsed)[0].item()
+    # A static background that differs between patches but not between images must still score badly.
+    static = reg.sample_target((1, 1, 64, 32), device).expand(256, 1, 64, 32)
+    assert reg(static)[0].item() > 5 * reg(reg.sample_target((256, 1, 64, 32), device))[0].item()
+
+
+def test_rep_relu_keeps_exact_zeros_and_gelu_gradient():
+    x = torch.tensor([-2.0, -0.5, 0.0, 0.5, 2.0], requires_grad=True)
+    y = rep_relu(x)
+    assert torch.equal(y, torch.relu(x))
+    y.sum().backward()
+    z = x.detach().clone().requires_grad_(True)
+    torch.nn.functional.gelu(z).sum().backward()
+    assert torch.allclose(x.grad, z.grad)
+    with pytest.raises(ValueError, match="relu_out"):
+        JEPAWorldModel(_tiny_encoder(), action_dim=2, embed_dim=32, relu_out=True, head_mode="residual")
+
+
+class _AdditiveModel(torch.nn.Module):
+    """Exact dynamics s' = s + a, so the best one-step action is goal - start."""
+
+    history_size = 1
+
+    def encode_pixels(self, pixels):
+        return pixels.flatten(2)
+
+    def encode_actions(self, actions):
+        return actions
+
+    def predict(self, emb, act_emb):
+        return emb + act_emb
+
+    def goal_cost(self, pred_emb, goal_emb):
+        return (pred_emb[:, :, -1] - goal_emb).square().sum(dim=-1)
+
+
+@pytest.mark.parametrize(("clip", "target", "lr"), [(1.0, 0.9, 0.1), (0.05, 0.025, 0.01), (0.01, 0.005, 0.002)])
+def test_gradient_planner_reaches_optimum_inside_bounds(clip, target, lr):
+    torch.manual_seed(0)
+    planner = GradientPlanner(_AdditiveModel(), horizon=1, n_steps=400, lr=lr, action_clip=clip)
+    start, goal = torch.zeros(4, 1, 1, 1, 2), torch.full((4, 1, 1, 1, 2), target)
+    plan = planner.plan(start, goal, action_dim=2)
+    assert torch.allclose(plan, torch.full_like(plan, target), atol=0.1 * clip)
+
+
+def test_ema_momentum_is_linear():
+    values = [EMAEncoder.linear_momentum(step, 10, base=0.998) for step in (0, 5, 10)]
+    assert values == pytest.approx([0.998, 0.999, 1.0])
+
+
+def test_rollout_mse_restores_mixed_modes():
+    model = JEPAWorldModel(_tiny_encoder(), action_dim=2, embed_dim=32, **TINY_MODEL).train()
+    model.projector.eval()
+    modes = [m.training for m in model.modules()]
+    rollout_mse(model, torch.randn(2, 3, 3, 28, 28), torch.randn(2, 3, 2))
+    assert [m.training for m in model.modules()] == modes
+
+
+def test_dino_wm_command_keeps_raw_patches(monkeypatch):
+    # Read the command from the README, so the documented flags cannot drift from this check.
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    command = next(x for x in readme.splitlines() if x.startswith("python recipes/train_wm.py") and "dinov2" in x)
+    monkeypatch.setattr(sys, "argv", command.split()[1:])
+    args = _load_recipe("train_wm").parse_args()
+    assert (args.pool, args.no_projector, args.reg, args.embed_dim) == (1, True, "none", 384)
+
+
+@pytest.mark.parametrize("recipe", ["train_ijepa", "train_vjepa"])
+def test_masked_recipes_reject_oversized_batches(monkeypatch, recipe):
+    monkeypatch.setattr(sys, "argv", [f"{recipe}.py", "--batch-size", "1000"])
+    with pytest.raises(SystemExit, match="larger than the dataset"):
+        _load_recipe(recipe).main()
+
+
+def test_hdf5_dataset_windows_and_actions(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    pytest.importorskip("hdf5plugin")
+    np = pytest.importorskip("numpy")
+    lengths = (7, 3, 6)  # The middle episode is too short for a window.
+    total = sum(lengths)
+    actions = np.arange(2 * total, dtype=np.float32).reshape(total, 2)
+    actions[1] = np.nan
+    path = tmp_path / "data.h5"
+    with h5py.File(path, "w") as f:
+        f["pixels"] = np.random.default_rng(0).integers(0, 256, (total, 8, 8, 3), dtype=np.uint8)
+        f["action"] = actions
+        f["episode_idx"] = np.repeat(np.arange(3), lengths)
+        f["step_idx"] = np.concatenate([np.arange(n) for n in lengths])
+
+    kwargs = {"num_steps": 2, "frameskip": 2, "img_size": 8}
+    data = HDF5TrajectoryDataset(str(path), **kwargs)
+    raw = HDF5TrajectoryDataset(str(path), **kwargs, return_uint8=True)
+    assert data.indices.tolist() == [0, 1, 2, 3, 10, 11, 12]
+    assert data[0]["action"].shape == (2, 4)
+    assert torch.equal(data[0]["action"][0, 2:], torch.zeros(2))  # A NaN action becomes the mean action.
+    expected = (torch.from_numpy(actions[2:4]) - data.act_mean) / data.act_std
+    assert torch.allclose(data[0]["action"][1], expected.flatten())
+    assert torch.allclose(data[0]["pixels"], gpu_normalize_pixels(raw[0]["pixels"]), atol=1e-5)
+    with pytest.raises(ValueError, match="consecutive steps"):
+        HDF5TrajectoryDataset(str(path), num_steps=4, frameskip=2, img_size=8)
