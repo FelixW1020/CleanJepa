@@ -86,8 +86,9 @@ class HDF5TrajectoryDataset(Dataset):
             self.raw_action_dim = int(actions.shape[-1])
             self.action_dim = self.raw_action_dim * frameskip
 
-            span = (num_steps - 1) * frameskip
-            idx = np.arange(len(ep) - span)
+            # Ensure all num_steps action blocks [start + t*frameskip : start + (t+1)*frameskip] stay within the episode.
+            span = num_steps * frameskip - 1
+            idx = np.arange(max(0, len(ep) - span))
             ok = (ep[idx + span] == ep[idx]) & (step[idx + span] == step[idx] + span)
             self.indices = idx[ok]
 
