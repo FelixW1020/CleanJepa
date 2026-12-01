@@ -133,31 +133,24 @@ A few subtle details that make or break JEPA world models (baked directly into `
 
 ---
 
-## Benchmarks
+## Showcases
 
-### 1. Controlled World-Model Dynamics (Tesla T4)
+### 1. Emergent Latent Geometry & Open-Loop Rollout
 
-`SyntheticTrajectoryDataset` (`N=2048` train / `256` val, `img_size=56`, `embed_dim=64`, `25 epochs`, `seed=42`, PyTorch `2.14.1+cu130`):
+2D PCA projection of a 20×20 spatial grid of world states encoded by **LeWM (`SIGReg`)** vs. unregularized JEPA (`SyntheticTrajectoryDataset`, `N=4096`, `45 epochs`, `Tesla T4`):
 
 <p align="center">
-  <img src="assets/exp_dynamics_benchmark.png" width="92%" alt="Controlled World-Model Benchmark" />
+  <img src="assets/showcase_latent_geometry.png" width="100%" alt="Emergent Latent Manifold and Open-Loop Rollout" />
 </p>
 
-| Variant | Final `emb_std` | Final `eff_rank` | Norm. 1-Step Rollout MSE | Norm. 3-Step Rollout MSE |
-|---|---:|---:|---:|---:|
-| Naive JEPA (No Reg) | `0.021` *(collapsed)* | `13.28` | `1.361` | `48.651` |
-| **LeWM** (`SIGReg`) | `0.897` | `10.62` | `0.543` | `0.749` |
-| **LpWM** (`RDMReg`, ReLU) | `0.353` | `12.48` | **`0.440`** | **`0.522`** |
-| **Token-JEPA** (Patches + Residual) | `0.848` | `6.18` | `0.590` | `0.804` |
+> *(a) `LeWM` unfolds the 2D physical world into a smooth, topologically coherent latent manifold with no position labels; (b) without anti-collapse regularization, the manifold tears and collapses into tangled clusters; (c) 5-step open-loop latent rollouts (dashed) track ground-truth encoded trajectories (solid) without observing intermediate frames.*
 
-> *(a) Per-dimension latent standard deviation $\sigma(z)$ over epochs; (b) variance-normalized open-loop rollout error $\mathrm{MSE}/\mathrm{Var}(z)$ (log scale).*
-
-### 2. Speed-of-Light (SOL) Training Throughput (Tesla T4)
+### 2. Speed-of-Light (SOL) Acceleration (Tesla T4)
 
 LeWM ViT-Tiny (`224×224`, `patch=14`, `D=192`, `enc=12L`, `pred=6L`, `B=32`, `T=4`, `1.34 TFLOPs/step` fwd+bwd; measured T4 FP16 GEMM peak `21.9 TFLOPS`, FP16 SOL ceiling `61.4 ms/step`):
 
 <p align="center">
-  <img src="assets/exp_sol_waterfall.png" width="88%" alt="Tesla T4 Speed-of-Light Training Waterfall" />
+  <img src="assets/exp_sol_waterfall.png" width="96%" alt="Tesla T4 Latency Waterfall and Hardware Roofline" />
 </p>
 
 | Configuration | Step Latency | Throughput | Achieved TFLOPS | % of FP16 Peak | Speedup |
