@@ -78,6 +78,7 @@ def load_model_from_ckpt(
         # Joint and factorized predictors share identical state_dict keys and shapes, so a mismatch
         # here would load without error but run the wrong attention topology.
         factorized_predictor=cfg.get("factorized", False),
+        use_projector=not cfg.get("no_projector", False),
     ).to(device)
     model.load_state_dict(payload["model"])
     model.eval()

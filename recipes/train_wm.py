@@ -4,7 +4,7 @@ Supports composing any combination of:
   - Encoder        : vit (trainable ViT) | dinov2 (frozen DINOv2 for DINO-WM)
   - Representation : cls (LeWM) | patches (Token-JEPA)
   - Prediction head: direct | residual
-  - Anti-collapse  : sigreg (LeWM) | rdmreg (LpWM) | vicreg
+  - Anti-collapse  : sigreg (LeWM) | rdmreg (LpWM) | vicreg | none (frozen targets or ablations)
   - Experiment infra: AMP (--amp bf16|fp16), --compile, collapse diagnostics, JSONL / W&B logging, --resume
 
 Examples:
@@ -19,6 +19,9 @@ Examples:
 
   # Patch-token residual world model with frame-mean SIGReg
   python recipes/train_wm.py --data /path/to/tworoom_c1.h5 --rep patches --head residual --reg sigreg --sigreg-token-mode framemean
+
+  # DINO-WM: predict raw frozen DINOv2 features, which cannot collapse (no projector or regularizer)
+  python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --no-projector --embed-dim 384 --reg none
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import time
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, RandomSampler
 
 from cleanjepa import (
     FrozenDINOv2Encoder,
@@ -47,6 +50,19 @@ from cleanjepa import (
     rollout_mse,
 )
 from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
+
+# Settings that can change what a checkpoint computes without changing any parameter shapes, so a
+# strict load_state_dict cannot catch a mismatch. Maps each name to its value in older checkpoints.
+RESUME_KEYS = {
+    "encoder": "vit",
+    "rep": "cls",
+    "head": "direct",
+    "pool": 2,
+    "enc_heads": 3,
+    "factorized": False,
+    "no_projector": False,
+    "reg": "sigreg",
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -65,13 +81,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--pool", type=int, default=2, help="Spatial avg-pool factor when --rep patches.")
     p.add_argument("--head", choices=["direct", "residual"], default="direct")
     p.add_argument("--embed-dim", type=int, default=192)
+    p.add_argument("--no-projector", action="store_true", help="Predict raw encoder features (needs --embed-dim to match the encoder).")
     p.add_argument("--enc-depth", type=int, default=12)
     p.add_argument("--enc-heads", type=int, default=3)
     p.add_argument("--pred-depth", type=int, default=6)
     p.add_argument("--pred-heads", type=int, default=16)
     p.add_argument("--factorized", action="store_true", help="Use factorized space-time attention in TokenPredictor.")
     # Regularizers
-    p.add_argument("--reg", choices=["sigreg", "rdmreg", "vicreg"], default="sigreg")
+    p.add_argument("--reg", choices=["sigreg", "rdmreg", "vicreg", "none"], default="sigreg")
     p.add_argument("--reg-weight", type=float, default=0.09)
     p.add_argument("--sigreg-token-mode", choices=["framemean", "per_position"], default="framemean")
     p.add_argument("--rdm-shift", type=float, default=-0.5)
@@ -146,10 +163,14 @@ def main() -> None:
         action_stats = {"mean": dataset.act_mean, "std": dataset.act_std}
 
     num_workers = 0 if args.synthetic else args.num_workers
+    # Shuffling and worker seeding get their own generators so that neither depends on how much
+    # global randomness (dropout, SIGReg projections) was used before. See the per-epoch seeding below.
+    shuffle_rng = torch.Generator()
     loader = DataLoader(
         dataset,
         batch_size=min(args.batch_size, len(dataset)),
-        shuffle=True,
+        sampler=RandomSampler(dataset, generator=shuffle_rng),
+        generator=torch.Generator(),
         drop_last=True,
         num_workers=num_workers,
         pin_memory=(device.type == "cuda"),
@@ -178,14 +199,19 @@ def main() -> None:
         predictor_depth=args.pred_depth,
         predictor_heads=args.pred_heads,
         factorized_predictor=args.factorized,
+        use_projector=not args.no_projector,
     ).to(device)
 
     if args.reg == "sigreg":
         reg_fn = SIGReg(token_mode=args.sigreg_token_mode).to(device)
     elif args.reg == "rdmreg":
         reg_fn = RDMReg(shift=args.rdm_shift).to(device)
-    else:
+    elif args.reg == "vicreg":
         reg_fn = VICReg().to(device)
+    else:
+        reg_fn = None
+        if not (args.encoder == "dinov2" and args.no_projector):
+            print("[CleanJepa] WARNING: --reg none with trainable targets is expected to collapse (ablation only).")
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = make_adamw(trainable_params, lr=args.lr, weight_decay=args.weight_decay, device=device)
@@ -209,6 +235,10 @@ def main() -> None:
     global_step = 0
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
+        for key, old_default in RESUME_KEYS.items():
+            saved, current = ckpt["args"].get(key, old_default), getattr(args, key)
+            if saved != current:
+                raise SystemExit(f"--resume mismatch: checkpoint has {key}={saved!r}, but this run has {key}={current!r}.")
         model.load_state_dict(ckpt["model"])
         if "optimizer" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer"])
@@ -242,6 +272,11 @@ def main() -> None:
     )
 
     for epoch in range(start_epoch, args.epochs + 1):
+        # Seed each epoch from (seed, epoch) so a resumed run repeats the same shuffling, dropout, and
+        # SIGReg projections as an uninterrupted one. The large stride keeps nearby seeds independent.
+        epoch_seed = args.seed * 100_003 + epoch
+        torch.manual_seed(epoch_seed)
+        shuffle_rng.manual_seed(epoch_seed)
         model.train()
         t0 = time.time()
         last_pixels: torch.Tensor | None = None
@@ -263,9 +298,11 @@ def main() -> None:
                 pred_emb = model.predict(ctx_emb, ctx_act)
 
                 pred_loss = (pred_emb.float() - tgt_emb.float()).pow(2).mean()
-                if args.reg == "sigreg":
+                reg_stats: dict[str, torch.Tensor] = {}
+                if reg_fn is None:
+                    reg_loss = pred_loss.new_zeros(())
+                elif args.reg == "sigreg":
                     reg_loss = reg_fn(emb)
-                    reg_stats: dict[str, torch.Tensor] = {}
                 else:
                     reg_loss, reg_stats = reg_fn(emb)
 

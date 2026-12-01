@@ -36,7 +36,7 @@
 | **LeWM** *(LeWorldModel)* | CLS (`1` vector/frame) | Causal AdaLN (`direct`) | `SIGReg` | `recipes/train_wm.py --rep cls --reg sigreg` |
 | **LpWM** *(Sparse WM)* | CLS (non-negative ReLU) | Causal AdaLN (`direct`) | `RDMReg` | `recipes/train_wm.py --rep cls --reg rdmreg` |
 | **Token-JEPA** | Patch tokens (`N` tokens/frame) | Block-Causal (`residual` / `direct`) | `SIGReg (framemean / per_position)` | `recipes/train_wm.py --rep patches --head residual --reg sigreg` |
-| **DINO-WM** | Frozen DINOv2 patches | Block-Causal (`direct`) | Frozen backbone (`SIGReg` optional) | `recipes/train_wm.py --encoder dinov2 --rep patches` |
+| **DINO-WM** | Frozen DINOv2 patches | Block-Causal (`direct`) | Raw frozen features as targets (no regularizer needed) | `recipes/train_wm.py --encoder dinov2 --rep patches --no-projector --embed-dim 384 --reg none` |
 | **I-JEPA** | Masked 2D patches | Masked ViT predictor | Cosine `EMAEncoder` | `recipes/train_ijepa.py` |
 | **V-JEPA** | 3D spatiotemporal tubelets | 3D block-masked predictor | Cosine `EMAEncoder` | `recipes/train_vjepa.py` |
 
@@ -84,8 +84,8 @@ python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --reg rdmreg
 # Patch-token residual world model with frame-mean SIGReg
 python recipes/train_wm.py --data /path/to/tworoom_c1.h5 --rep patches --head residual --reg sigreg --sigreg-token-mode framemean
 
-# DINO-WM (frozen DINOv2 encoder + patch predictor)
-python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --head direct
+# DINO-WM (predicts raw frozen DINOv2 patch features; 384 = ViT-S/14 feature size)
+python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --head direct --no-projector --embed-dim 384 --reg none
 ```
 
 ### 3. Train I-JEPA & V-JEPA

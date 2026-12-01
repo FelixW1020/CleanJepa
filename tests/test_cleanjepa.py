@@ -2,6 +2,8 @@
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -428,3 +430,156 @@ def test_eval_preflight_reports_no_benchmark_result(monkeypatch, tmp_path, capsy
     stdout = capsys.readouterr().out
     assert "No environment rollouts were run" in stdout
     assert "%" not in stdout
+
+
+TINY_MODEL = {
+    "predictor_depth": 1, "predictor_heads": 4, "predictor_dim_head": 8,
+    "predictor_mlp_dim": 64, "projector_hidden_dim": 64,
+}  # fmt: skip
+
+
+def _planners(model):
+    return [
+        CEMSolver(model, horizon=2, num_samples=8, topk=1, n_steps=2),
+        MPPISolver(model, horizon=2, num_samples=8, n_steps=2),
+        GradientPlanner(model, horizon=2, n_steps=2, num_restarts=2),
+    ]
+
+
+@pytest.mark.parametrize("context", [torch.enable_grad, torch.no_grad, torch.inference_mode])
+@pytest.mark.parametrize("representation", ["cls", "patches"])
+def test_planners_leave_model_unchanged(context, representation):
+    model = JEPAWorldModel(
+        _tiny_encoder(), action_dim=2, embed_dim=32, history_size=2, representation=representation, **TINY_MODEL
+    ).train()
+    model.projector.eval()  # A mixed train/eval state must be restored exactly.
+    modes = [m.training for m in model.modules()]
+    state = {k: v.clone() for k, v in model.state_dict().items()}
+    for planner in _planners(model):
+        with context():
+            history, goal, past = torch.randn(2, 2, 3, 28, 28), torch.randn(2, 1, 3, 28, 28), torch.randn(2, 1, 2)
+            plan = planner.plan(history, goal, action_dim=2, past_actions=past)
+        assert plan.shape == (2, 2, 2) and torch.isfinite(plan).all()
+        assert [m.training for m in model.modules()] == modes
+        assert all(p.requires_grad for p in model.parameters())
+        assert all(torch.equal(v, state[k]) for k, v in model.state_dict().items())
+
+
+def test_planners_reject_invalid_inputs():
+    model = JEPAWorldModel(_tiny_encoder(), action_dim=2, embed_dim=32, history_size=3, **TINY_MODEL)
+    history, goal = torch.randn(1, 3, 3, 28, 28), torch.randn(1, 1, 3, 28, 28)
+    for planner in _planners(model):
+        for wrong_len in (1, 3):
+            with pytest.raises(ValueError, match="past_actions"):
+                planner.plan(history, goal, action_dim=2, past_actions=torch.zeros(1, wrong_len, 2))
+    for topk in (0, 9):
+        with pytest.raises(ValueError, match="topk"):
+            CEMSolver(model, num_samples=8, topk=topk)
+
+
+def test_pooling_rejects_dropped_patches():
+    with pytest.raises(ValueError, match="pool"):
+        JEPAWorldModel(_tiny_encoder(), action_dim=2, embed_dim=32, representation="patches", pool=3)
+    with pytest.raises(ValueError, match="pool"):
+        _tiny_encoder()(torch.randn(1, 3, 28, 28), return_tokens="patches", pool=3)
+    with pytest.raises(ValueError, match="pool"):  # Masked tokens no longer form a full grid.
+        _tiny_encoder()(torch.randn(1, 3, 28, 28), torch.arange(6)[None], return_tokens="patches", pool=2)
+
+
+def test_ema_syncs_buffers_and_stays_in_eval_mode():
+    online = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.BatchNorm1d(4), torch.nn.Dropout(0.5))
+    ema = EMAEncoder(online).train()
+    assert not any(m.training for m in ema.target.modules())
+    online(torch.randn(16, 4) + 3.0)
+    ema.update(online, momentum=0.9)
+    assert all(torch.equal(a, b) for a, b in zip(ema.target.buffers(), online.buffers(), strict=True))
+
+
+def test_no_projector_predicts_raw_frozen_features():
+    frozen = FrozenDINOv2Encoder(img_size=28, backbone=_tiny_encoder(), embed_dim=32)
+    kwargs = {"action_dim": 2, "representation": "patches", "pool": 1, "use_projector": False, **TINY_MODEL}
+    model = JEPAWorldModel(frozen, embed_dim=32, **kwargs)
+    pixels = torch.randn(2, 3, 3, 28, 28)
+    emb = model.encode_pixels(pixels)
+    assert not emb.requires_grad
+    assert torch.equal(emb.flatten(0, 1), frozen(pixels.flatten(0, 1)))
+    with pytest.raises(ValueError, match="embed_dim"):
+        JEPAWorldModel(frozen, embed_dim=16, **kwargs)
+    with pytest.raises(ValueError, match="relu_out"):
+        JEPAWorldModel(frozen, embed_dim=32, relu_out=True, **kwargs)
+
+
+@pytest.mark.parametrize("num_workers", ["0", "1"])
+def test_resume_matches_uninterrupted_run(monkeypatch, tmp_path, num_workers):
+    train_wm = _load_recipe("train_wm")
+    monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
+    common = ["--data", "unused.h5", "--epochs", "3", "--num-workers", num_workers]
+    _train(monkeypatch, train_wm, *common, "--save-dir", str(tmp_path / "full"))
+    # Resume at epoch 3: by then persistent workers have already been reused in the full run.
+    resume = ["--resume", str(tmp_path / "full" / "epoch_02.pt"), "--save-dir", str(tmp_path / "resumed")]
+    _train(monkeypatch, train_wm, *common, *resume)
+
+    full, resumed = (torch.load(tmp_path / d / "epoch_03.pt", map_location="cpu")["model"] for d in ("full", "resumed"))
+    assert all(torch.equal(full[k], resumed[k]) for k in full)
+
+
+def test_resume_rejects_silent_architecture_mismatch(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    common = ["--synthetic", "--rep", "patches", "--save-dir", str(tmp_path)]
+    _train(monkeypatch, train_wm, *common, "--epochs", "1")
+    with pytest.raises(SystemExit, match="factorized"):
+        _train(monkeypatch, train_wm, *common, "--epochs", "2", "--factorized", "--resume", str(tmp_path / "epoch_01.pt"))
+
+
+def test_train_without_projector_or_regularizer_restores_in_eval(monkeypatch, tmp_path):
+    args = ["--synthetic", "--rep", "patches", "--no-projector", "--reg", "none", "--epochs", "1"]
+    _train(monkeypatch, _load_recipe("train_wm"), *args, "--save-dir", str(tmp_path))
+    model, _, _ = _load_recipe("eval_wm").load_model_from_ckpt(str(tmp_path / "epoch_01.pt"), torch.device("cpu"))
+    assert isinstance(model.projector, torch.nn.Identity)
+
+
+DDP_CHECK = """
+import copy
+import sys
+import torch
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel
+from cleanjepa import SIGReg, all_gather_with_grad, cleanup_distributed, init_distributed
+
+# File-based rendezvous avoids torchrun and TCP ports, which are unreliable on some machines.
+dist.init_process_group("gloo", init_method=sys.argv[1], rank=int(sys.argv[2]), world_size=2)
+rank, world_size, _ = init_distributed()
+torch.manual_seed(0)
+model, x = torch.nn.Linear(8, 8), torch.randn(32, 8)
+full, reg = copy.deepcopy(model), SIGReg(num_proj=16)
+# Give each rank its own projections: DDP must match the full-batch loss averaged over all of them.
+for r in range(world_size):
+    torch.manual_seed(r)
+    (reg(full(x)) / world_size).backward()
+ddp = DistributedDataParallel(model)
+torch.manual_seed(rank)
+reg(all_gather_with_grad(ddp(x.chunk(world_size)[rank]))).backward()
+assert torch.allclose(model.weight.grad, full.weight.grad, rtol=1e-4, atol=1e-6)
+cleanup_distributed()
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="gloo file rendezvous is POSIX-only")
+def test_ddp_sigreg_gradient_matches_full_batch(tmp_path):
+    script, rendezvous = tmp_path / "ddp_check.py", (tmp_path / "rendezvous").as_uri()
+    script.write_text(DDP_CHECK)
+    root = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": root, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1", "WORLD_SIZE": "2"}
+    procs = [
+        subprocess.Popen(
+            [sys.executable, str(script), rendezvous, str(rank)],
+            env={**env, "RANK": str(rank)}, stderr=subprocess.PIPE, text=True,
+        )
+        for rank in range(2)
+    ]  # fmt: skip
+    try:
+        errors = [proc.communicate(timeout=120)[1] for proc in procs]
+    finally:
+        for proc in procs:
+            proc.kill()
+    assert all(proc.returncode == 0 for proc in procs), "\n".join(e[-2000:] for e in errors)
