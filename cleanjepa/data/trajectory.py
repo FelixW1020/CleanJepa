@@ -91,6 +91,8 @@ class HDF5TrajectoryDataset(Dataset):
             idx = np.arange(max(0, len(ep) - span))
             ok = (ep[idx + span] == ep[idx]) & (step[idx + span] == step[idx] + span)
             self.indices = idx[ok]
+            if len(self.indices) == 0:
+                raise ValueError(f"{path} has no episode with {num_steps * frameskip} consecutive steps")
 
         self.mean = torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1)
         self.std = torch.tensor(IMAGENET_STD).view(1, 3, 1, 1)
@@ -123,6 +125,7 @@ class HDF5TrajectoryDataset(Dataset):
         act_blocks = []
         for t in range(self.num_steps):
             a = torch.from_numpy(f["action"][start + t * self.frameskip : start + (t + 1) * self.frameskip]).float()
-            a = (torch.nan_to_num(a, nan=0.0) - self.act_mean) / self.act_std
+            # Normalize first (as LeWM does), so a missing action becomes the mean action.
+            a = torch.nan_to_num((a - self.act_mean) / self.act_std, nan=0.0)
             act_blocks.append(a.reshape(-1))
         return {"pixels": px, "action": torch.stack(act_blocks, dim=0)}
