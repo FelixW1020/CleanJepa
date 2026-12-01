@@ -1,7 +1,13 @@
 """Sketched Isotropic Gaussian Regularization (SIGReg) from LeJEPA / LeWM.
 
 Projects embeddings onto random unit directions and tests each 1D marginal against N(0, 1)
-using the Epps-Pulley characteristic-function statistic.
+using the Epps-Pulley characteristic-function statistic:
+
+    EP = integral |phi_hat(t) - exp(-t^2 / 2)|^2 * exp(-t^2 / 2) dt
+
+Because the weight function is Gaussian exp(-t^2 / 2), Gauss-Hermite quadrature over positive
+symmetric nodes achieves higher integration accuracy than uniform trapezoid rules with ~2.4x
+fewer trig evaluations (and skips the redundant t = 0 node where cos(0) - 1 = sin(0) = 0).
 
 For patch-token embeddings (B, T, N, D), SIGReg MUST measure spread across images (B),
 never pooled across (B * N): pooling across spatial positions lets static background textures
@@ -10,38 +16,75 @@ satisfy the Gaussian test while collapsing across images.
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import nn
+
+
+def _gauss_hermite_positive_nodes(num_pos_knots: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute positive nodes & weights for integral_{-inf}^{inf} f(t) exp(-t^2 / 2) dt via Golub-Welsch.
+
+    Uses only pure PyTorch (symmetric tridiagonal eigendecomposition of the physicist's Hermite
+    Jacobi matrix), scaled by sqrt(2) so the weight is exp(-t^2 / 2).
+    """
+    n = 2 * num_pos_knots
+    idx = torch.arange(1, n, dtype=torch.float64)
+    off_diag = torch.sqrt(idx / 2.0)
+    jacobi = torch.diag(off_diag, 1) + torch.diag(off_diag, -1)
+    eigvals, eigvecs = torch.linalg.eigh(jacobi)
+    # Physicist's Hermite: integral g(u) exp(-u^2) du; substitute u = t / sqrt(2) -> t = sqrt(2) u, dt = sqrt(2) du
+    nodes = eigvals * math.sqrt(2.0)
+    weights = (eigvecs[0].square() * math.sqrt(math.pi)) * math.sqrt(2.0)
+    # By even symmetry of the Epps-Pulley integrand, keep only positive nodes and double their weights
+    pos = nodes > 0
+    return nodes[pos].float(), (2.0 * weights[pos]).float()
 
 
 class SIGReg(nn.Module):
     """Single-GPU Sketched Isotropic Gaussian Regularizer.
 
     Args:
-        knots: Number of quadrature points on [0, 3] for the Epps-Pulley integral.
+        knots: Number of quadrature points (default 7 positive Gauss-Hermite nodes, or 17 for trapezoid).
         num_proj: Number of random 1D unit projections per forward pass.
         token_mode: How to handle 4D token tensors (B, T, N, D):
             - "framemean": average over N tokens first -> (T, B, D), matching CLS SIGReg strength
               while allowing static background tokens to stay still.
             - "per_position": apply SIGReg independently per spatial position -> (T * N, B, D).
+        quadrature: "hermite" (exact Gaussian-weighted quadrature, ~2.4x fewer trig ops) or
+            "trapezoid" (uniform grid on [0, 3], original reference discretization).
     """
 
-    def __init__(self, knots: int = 17, num_proj: int = 1024, token_mode: str = "framemean"):
+    def __init__(
+        self,
+        knots: int = 7,
+        num_proj: int = 1024,
+        token_mode: str = "framemean",
+        quadrature: str = "hermite",
+    ):
         super().__init__()
         if token_mode not in ("framemean", "per_position"):
             raise ValueError(f"Unsupported token_mode={token_mode!r}")
+        if quadrature not in ("hermite", "trapezoid"):
+            raise ValueError(f"Unsupported quadrature={quadrature!r}")
         self.num_proj = num_proj
         self.token_mode = token_mode
+        self.quadrature = quadrature
 
-        t = torch.linspace(0.0, 3.0, knots, dtype=torch.float32)
-        dt = 3.0 / (knots - 1)
-        weights = torch.full((knots,), 2.0 * dt, dtype=torch.float32)
-        weights[[0, -1]] = dt
-        phi = torch.exp(-t.square() / 2.0)
+        if quadrature == "hermite":
+            t, weights = _gauss_hermite_positive_nodes(knots)
+            phi = torch.exp(-t.square() / 2.0)
+        else:
+            t = torch.linspace(0.0, 3.0, knots, dtype=torch.float32)
+            dt = 3.0 / max(knots - 1, 1)
+            w = torch.full((knots,), 2.0 * dt, dtype=torch.float32)
+            w[[0, -1]] = dt
+            phi = torch.exp(-t.square() / 2.0)
+            weights = w * phi
 
         self.register_buffer("t", t)
         self.register_buffer("phi", phi)
-        self.register_buffer("weights", weights * phi)
+        self.register_buffer("weights", weights)
 
     def _epps_pulley(self, x: torch.Tensor) -> torch.Tensor:
         """x: (G, B, D) where B is the sample (batch) axis."""

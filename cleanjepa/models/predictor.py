@@ -80,9 +80,15 @@ class AdaLNBlock(nn.Module):
         cond: torch.Tensor,
         attn_mask: torch.Tensor | None = None,
         is_causal: bool = False,
+        tokens_per_frame: int = 1,
     ) -> torch.Tensor:
         B, L, _ = x.shape
-        sm, cm, gm, sf, cf, gf = self.ada(cond).chunk(6, dim=-1)
+        # Compute AdaLN modulation once per frame (B, T, 6D) before broadcasting across spatial tokens N.
+        # Avoids N-fold redundant linear projections in TokenPredictor while remaining mathematically identical.
+        ada_out = self.ada(cond)
+        if tokens_per_frame > 1:
+            ada_out = ada_out.repeat_interleave(tokens_per_frame, dim=1)
+        sm, cm, gm, sf, cf, gf = ada_out.chunk(6, dim=-1)
 
         h = self.attn_norm(_modulate(self.norm1(x), sm, cm))
         q, k, v = self.to_qkv(h).chunk(3, dim=-1)
@@ -150,9 +156,8 @@ class TokenPredictor(nn.Module):
     def forward(self, x: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
         B, T, N, D = x.shape
         h = (x + self.frame_pos[:, :T] + self.token_pos).reshape(B, T * N, D)
-        c = cond.unsqueeze(2).expand(-1, -1, N, -1).reshape(B, T * N, D)
         frame_ids = torch.arange(T, device=x.device).repeat_interleave(N)
         mask = frame_ids[:, None] >= frame_ids[None, :]
         for blk in self.layers:
-            h = blk(h, c, attn_mask=mask, is_causal=False)
+            h = blk(h, cond, attn_mask=mask, is_causal=False, tokens_per_frame=N)
         return self.norm(h).reshape(B, T, N, D)

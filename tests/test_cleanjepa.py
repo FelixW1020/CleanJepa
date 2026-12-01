@@ -90,6 +90,14 @@ def test_patch_world_model_residual_and_framemean_sigreg():
         loss_sig = SIGReg(num_proj=32, token_mode=mode)(emb)
         assert loss_sig.ndim == 0 and torch.isfinite(loss_sig)
 
+    # Verify Gauss-Hermite vs trapezoid SIGReg both detect collapse (> isotropic Gaussian)
+    torch.manual_seed(0)
+    iso = torch.randn(64, 32)
+    collapsed = torch.zeros(64, 32)
+    for quad, k in (("hermite", 7), ("trapezoid", 17)):
+        reg = SIGReg(knots=k, num_proj=64, quadrature=quad)
+        assert reg(collapsed).item() > reg(iso).item() * 2.0
+
     (pred.pow(2).mean() + SIGReg(num_proj=32)(emb)).backward()
 
 
