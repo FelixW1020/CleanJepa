@@ -2,18 +2,28 @@
 
 Uses 3D tubelet patchification (`VideoViTEncoder`), contiguous 3D spatiotemporal block masks
 (constant spatial box across temporal tubelets), and a cosine-scheduled EMA target encoder.
+Supports both zero-download synthetic clips and HDF5 trajectory datasets (`--data`).
 """
 
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from cleanjepa import EMAEncoder, VideoViTEncoder
+from cleanjepa import (
+    EMAEncoder,
+    VideoViTEncoder,
+    enable_fast_math,
+    latent_diagnostics,
+    make_adamw,
+    maybe_compile,
+)
+from cleanjepa.data import HDF5TrajectoryDataset
 from cleanjepa.models.vit import TransformerBlock
 
 
@@ -71,6 +81,8 @@ def sample_3d_block_masks(
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Minimal V-JEPA with 3D spatiotemporal block masking.")
+    p.add_argument("--data", type=str, default=None, help="Optional HDF5 trajectory file (uses synthetic clips if omitted).")
+    p.add_argument("--frameskip", type=int, default=2)
     p.add_argument("--num-frames", type=int, default=8)
     p.add_argument("--tubelet-size", type=int, default=2)
     p.add_argument("--img-size", type=int, default=56)
@@ -81,15 +93,28 @@ def main() -> None:
     p.add_argument("--epochs", type=int, default=2)
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--amp", choices=["none", "bf16", "fp16"], default="none")
+    p.add_argument("--compile", choices=["none", "default", "reduce-overhead"], default="none")
+    p.add_argument("--save-dir", type=str, default=None)
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
     torch.manual_seed(args.seed)
+    enable_fast_math()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_amp = args.amp != "none"
+    amp_dtype = torch.bfloat16 if (args.amp == "bf16" or device.type != "cuda") else torch.float16
+    use_scaler = args.amp == "fp16" and device.type == "cuda"
 
-    # Synthetic video clips (N, C, T, H, W) for zero-download smoke runs
-    videos = torch.randn(64, 3, args.num_frames, args.img_size, args.img_size)
-    loader = DataLoader(TensorDataset(videos), batch_size=args.batch_size, shuffle=True, drop_last=True)
+    if args.data:
+        dataset = HDF5TrajectoryDataset(
+            args.data, num_steps=args.num_frames, frameskip=args.frameskip, img_size=args.img_size
+        )
+        loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, drop_last=True, pin_memory=(device.type == "cuda"))
+    else:
+        # Synthetic video clips (N, C, T, H, W) for zero-download smoke runs
+        videos = torch.randn(64, 3, args.num_frames, args.img_size, args.img_size)
+        loader = DataLoader(TensorDataset(videos), batch_size=args.batch_size, shuffle=True, drop_last=True)
 
     encoder = VideoViTEncoder(
         num_frames=args.num_frames,
@@ -105,36 +130,66 @@ def main() -> None:
         encoder.num_tokens, args.embed_dim, pred_dim=args.embed_dim, heads=args.heads
     ).to(device)
 
-    opt = torch.optim.AdamW(list(encoder.parameters()) + list(predictor.parameters()), lr=args.lr, weight_decay=1e-2)
+    enc_run = maybe_compile(encoder, mode=args.compile)
+    pred_run = maybe_compile(predictor, mode=args.compile)
+
+    opt = make_adamw(list(encoder.parameters()) + list(predictor.parameters()), lr=args.lr, weight_decay=1e-2, device=device)
+    scaler = (
+        torch.amp.GradScaler("cuda")
+        if (use_scaler and hasattr(torch.amp, "GradScaler"))
+        else (torch.cuda.amp.GradScaler() if use_scaler else None)
+    )
     total_steps = args.epochs * len(loader)
     block_h = max(1, encoder.h_grid // 2)
     block_w = max(1, encoder.w_grid // 2)
     step = 0
 
     for epoch in range(1, args.epochs + 1):
-        for (vid,) in loader:
-            vid = vid.to(device)
+        for batch in loader:
+            if isinstance(batch, dict):
+                # HDF5TrajectoryDataset yields (B, T, C, H, W) -> transpose to (B, C, T, H, W)
+                vid = batch["pixels"].permute(0, 2, 1, 3, 4).to(device, non_blocking=True)
+            else:
+                vid = batch[0].to(device, non_blocking=True)
+
             ctx_idx, tgt_idx = sample_3d_block_masks(
                 vid.size(0), encoder.t_grid, encoder.h_grid, encoder.w_grid, block_h, block_w, device
             )
 
-            with torch.no_grad():
-                all_tgt = F.layer_norm(ema(vid), (args.embed_dim,))
+            with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                all_tgt = F.layer_norm(ema(vid).float(), (args.embed_dim,))
                 tgt = torch.gather(all_tgt, 1, tgt_idx.unsqueeze(-1).expand(-1, -1, args.embed_dim))
 
-            ctx = encoder(vid, mask_indices=ctx_idx)
-            pred = predictor(ctx, ctx_idx, tgt_idx)
-            loss = F.smooth_l1_loss(pred, tgt)
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                ctx = enc_run(vid, mask_indices=ctx_idx)
+                pred = pred_run(ctx, ctx_idx, tgt_idx)
+                loss = F.smooth_l1_loss(pred.float(), tgt)
 
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            opt.step()
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.step(opt)
+                scaler.update()
+            else:
+                loss.backward()
+                opt.step()
 
             m = EMAEncoder.cosine_momentum(step, total_steps)
             ema.update(encoder, momentum=m)
             step += 1
 
-        print(f"epoch {epoch:02d}/{args.epochs} | loss={loss.item():.4f} momentum={m:.5f}")
+        diag = latent_diagnostics(all_tgt.mean(dim=1))
+        print(
+            f"epoch {epoch:02d}/{args.epochs} | loss={loss.item():.4f} momentum={m:.5f} "
+            f"emb_std={diag['emb_std'].item():.3f} eff_rank={diag['eff_rank'].item():.2f}"
+        )
+        if args.save_dir:
+            out = Path(args.save_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            torch.save(
+                {"encoder": encoder.state_dict(), "predictor": predictor.state_dict(), "args": vars(args), "epoch": epoch},
+                out / f"vjepa_epoch_{epoch:02d}.pt",
+            )
 
 
 if __name__ == "__main__":

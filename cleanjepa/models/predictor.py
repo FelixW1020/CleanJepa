@@ -132,7 +132,13 @@ class ARPredictor(nn.Module):
 
 
 class TokenPredictor(nn.Module):
-    """Block-causal autoregressive predictor for patch tokens: (B, T, N, D), (B, T, D) -> (B, T, N, D)."""
+    """Autoregressive predictor for patch tokens: (B, T, N, D), (B, T, D) -> (B, T, N, D).
+
+    Supports two attention topologies:
+      - `factorized=False` (default): joint block-causal spatiotemporal attention O(T^2 N^2).
+      - `factorized=True`: alternating within-frame spatial attention O(T N^2) and per-slot
+        causal temporal attention O(N T^2), reducing attention FLOPs for large N and T.
+    """
 
     def __init__(
         self,
@@ -144,8 +150,10 @@ class TokenPredictor(nn.Module):
         dim_head: int = 64,
         mlp_dim: int = 2048,
         dropout: float = 0.1,
+        factorized: bool = False,
     ):
         super().__init__()
+        self.factorized = factorized
         self.frame_pos = nn.Parameter(torch.randn(1, num_frames, 1, embed_dim) * 0.02)
         self.token_pos = nn.Parameter(torch.randn(1, 1, num_tokens, embed_dim) * 0.02)
         self.layers = nn.ModuleList(
@@ -155,9 +163,23 @@ class TokenPredictor(nn.Module):
 
     def forward(self, x: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
         B, T, N, D = x.shape
-        h = (x + self.frame_pos[:, :T] + self.token_pos).reshape(B, T * N, D)
-        frame_ids = torch.arange(T, device=x.device).repeat_interleave(N)
-        mask = frame_ids[:, None] >= frame_ids[None, :]
-        for blk in self.layers:
-            h = blk(h, cond, attn_mask=mask, is_causal=False, tokens_per_frame=N)
-        return self.norm(h).reshape(B, T, N, D)
+        h = x + self.frame_pos[:, :T] + self.token_pos
+
+        if not self.factorized:
+            h_flat = h.reshape(B, T * N, D)
+            frame_ids = torch.arange(T, device=x.device).repeat_interleave(N)
+            mask = frame_ids[:, None] >= frame_ids[None, :]
+            for blk in self.layers:
+                h_flat = blk(h_flat, cond, attn_mask=mask, is_causal=False, tokens_per_frame=N)
+            return self.norm(h_flat).reshape(B, T, N, D)
+
+        # Factorized space-time: even layers attend spatially per frame; odd layers attend causally over time.
+        cond_spatial = cond.reshape(B * T, 1, D)
+        cond_temporal = cond.unsqueeze(1).expand(B, N, T, D).reshape(B * N, T, D)
+        for idx, blk in enumerate(self.layers):
+            if idx % 2 == 0:
+                h = blk(h.reshape(B * T, N, D), cond_spatial, is_causal=False, tokens_per_frame=N).reshape(B, T, N, D)
+            else:
+                h_t = h.transpose(1, 2).reshape(B * N, T, D)
+                h = blk(h_t, cond_temporal, is_causal=True).reshape(B, N, T, D).transpose(1, 2)
+        return self.norm(h)

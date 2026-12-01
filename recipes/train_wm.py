@@ -68,6 +68,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--enc-heads", type=int, default=3)
     p.add_argument("--pred-depth", type=int, default=6)
     p.add_argument("--pred-heads", type=int, default=16)
+    p.add_argument("--factorized", action="store_true", help="Use factorized space-time attention in TokenPredictor.")
     # Regularizers
     p.add_argument("--reg", choices=["sigreg", "rdmreg", "vicreg"], default="sigreg")
     p.add_argument("--reg-weight", type=float, default=0.09)
@@ -168,6 +169,7 @@ def main() -> None:
         relu_out=(args.reg == "rdmreg"),
         predictor_depth=args.pred_depth,
         predictor_heads=args.pred_heads,
+        factorized_predictor=args.factorized,
     ).to(device)
 
     if args.reg == "sigreg":

@@ -100,6 +100,27 @@ def test_patch_world_model_residual_and_framemean_sigreg():
 
     (pred.pow(2).mean() + SIGReg(num_proj=32)(emb)).backward()
 
+    # Factorized space-time TokenPredictor smoke test
+    model_fac = JEPAWorldModel(
+        _tiny_encoder(),
+        action_dim=2,
+        embed_dim=32,
+        history_size=2,
+        representation="patches",
+        pool=2,
+        head_mode="residual",
+        predictor_depth=2,
+        predictor_heads=4,
+        predictor_dim_head=8,
+        predictor_mlp_dim=64,
+        projector_hidden_dim=64,
+        factorized_predictor=True,
+    )
+    emb_f = model_fac.encode_pixels(pixels)
+    pred_f = model_fac.predict(emb_f[:, :2], model_fac.encode_actions(actions[:, :2]))
+    assert pred_f.shape == (6, 2, 4, 32)
+    pred_f.pow(2).mean().backward()
+
 
 def test_rdmreg_vicreg_and_ema():
     emb = torch.relu(torch.randn(16, 4, 32, requires_grad=True))

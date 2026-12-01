@@ -45,6 +45,7 @@ class JEPAWorldModel(nn.Module):
         predictor_mlp_dim: int = 2048,
         projector_hidden_dim: int = 2048,
         dropout: float = 0.1,
+        factorized_predictor: bool = False,
     ):
         super().__init__()
         if representation not in ("cls", "patches"):
@@ -83,6 +84,7 @@ class JEPAWorldModel(nn.Module):
                 dim_head=predictor_dim_head,
                 mlp_dim=predictor_mlp_dim,
                 dropout=dropout,
+                factorized=factorized_predictor,
             )
 
         if head_mode == "direct":
