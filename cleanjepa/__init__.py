@@ -1,5 +1,6 @@
 """CleanJepa: minimal, composable PyTorch implementations of JEPA and latent world models."""
 
+from cleanjepa.accel import enable_fast_math, gpu_normalize_pixels, make_adamw, maybe_compile
 from cleanjepa.metrics import effective_rank, latent_diagnostics, rollout_mse
 from cleanjepa.models import (
     ActionEmbedder,
@@ -40,6 +41,10 @@ __all__ = [
     "VideoViTEncoder",
     "ViTEncoder",
     "effective_rank",
+    "enable_fast_math",
+    "gpu_normalize_pixels",
     "latent_diagnostics",
+    "make_adamw",
+    "maybe_compile",
     "rollout_mse",
 ]

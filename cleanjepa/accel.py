@@ -1,0 +1,84 @@
+"""Thin, zero-dependency PyTorch acceleration primitives for CleanJepa.
+
+Provides decoupled, opt-in building blocks (TF32/cuDNN fast math, fused AdamW,
+selective torch.compile, and GPU batch pixel preprocessing) without hiding the
+explicit PyTorch training loop.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
+
+
+def enable_fast_math() -> None:
+    """Enable TF32 matmul/cuDNN and cuDNN autotuner on CUDA (no-op on CPU)."""
+    if not torch.cuda.is_available():
+        return
+    torch.set_float32_matmul_precision("high")
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cudnn.benchmark = True
+
+
+def make_adamw(
+    params: Iterable[torch.nn.Parameter],
+    lr: float,
+    weight_decay: float,
+    device: torch.device,
+) -> torch.optim.AdamW:
+    """Create AdamW with fused CUDA kernels when supported (eliminates per-tensor launch overhead)."""
+    if device.type == "cuda":
+        try:
+            return torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay, fused=True)
+        except (TypeError, RuntimeError):
+            pass
+    return torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
+
+
+def maybe_compile(module: nn.Module, mode: str = "none") -> nn.Module:
+    """Optionally wrap a module with `torch.compile` when mode != 'none'.
+
+    Args:
+        module: PyTorch module to compile.
+        mode: "none" (no-op), "default", or "reduce-overhead".
+    """
+    if mode == "none" or not hasattr(torch, "compile"):
+        return module
+    return torch.compile(module, mode=mode)
+
+
+def gpu_normalize_pixels(
+    pixels: torch.Tensor,
+    img_size: int | None = None,
+    mean: tuple[float, float, float] = IMAGENET_MEAN,
+    std: tuple[float, float, float] = IMAGENET_STD,
+) -> torch.Tensor:
+    """Vectorized GPU preprocessing for image/video batches.
+
+    Converts uint8 [0, 255] (or float [0, 1]) tensors of shape (B, ..., C, H, W)
+    to ImageNet-normalized float32, optionally resizing (H, W) -> (img_size, img_size).
+    """
+    x = pixels.float()
+    if pixels.dtype == torch.uint8:
+        x = x.mul_(1.0 / 255.0)
+
+    lead = x.shape[:-3]
+    C, H, W = x.shape[-3:]
+    if img_size is not None and (H != img_size or W != img_size):
+        x = F.interpolate(
+            x.reshape(-1, C, H, W),
+            size=(img_size, img_size),
+            mode="bilinear",
+            align_corners=False,
+        ).reshape(*lead, C, img_size, img_size)
+
+    m = torch.tensor(mean, device=x.device, dtype=x.dtype).view(*([1] * len(lead)), 3, 1, 1)
+    s = torch.tensor(std, device=x.device, dtype=x.dtype).view(*([1] * len(lead)), 3, 1, 1)
+    return (x - m) / s

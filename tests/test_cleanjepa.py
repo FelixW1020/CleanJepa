@@ -16,7 +16,11 @@ from cleanjepa import (
     VideoViTEncoder,
     ViTEncoder,
     effective_rank,
+    enable_fast_math,
+    gpu_normalize_pixels,
     latent_diagnostics,
+    make_adamw,
+    maybe_compile,
     rollout_mse,
 )
 from cleanjepa.data import SyntheticTrajectoryDataset
@@ -235,3 +239,26 @@ def test_latent_diagnostics_and_rollout_mse():
     assert model.training is True
     assert set(roll.keys()) == {"rollout_mse_1", "rollout_mse_2", "rollout_mse_3", "rollout_mse_mean"}
     assert all(torch.isfinite(v) and v.item() >= 0.0 for v in roll.values())
+
+
+def test_accel_primitives_and_cem_clip():
+    enable_fast_math()
+    mod = torch.nn.Linear(8, 8)
+    assert maybe_compile(mod, mode="none") is mod
+    opt = make_adamw(mod.parameters(), lr=1e-3, weight_decay=1e-2, device=torch.device("cpu"))
+    assert isinstance(opt, torch.optim.AdamW)
+
+    raw_u8 = torch.randint(0, 256, (2, 4, 3, 32, 32), dtype=torch.uint8)
+    normed = gpu_normalize_pixels(raw_u8, img_size=28)
+    assert normed.shape == (2, 4, 3, 28, 28)
+    assert normed.dtype == torch.float32
+    assert torch.isfinite(normed).all()
+
+    enc = _tiny_encoder()
+    model = JEPAWorldModel(
+        enc, action_dim=2, embed_dim=32, history_size=2,
+        predictor_depth=1, predictor_heads=4, predictor_dim_head=8, predictor_mlp_dim=64, projector_hidden_dim=64,
+    ).eval()
+    cem = CEMSolver(model, horizon=3, num_samples=16, topk=4, n_steps=2, action_clip=0.5)
+    plan = cem.plan(torch.randn(2, 1, 3, 28, 28), torch.randn(2, 1, 3, 28, 28), action_dim=2)
+    assert plan.abs().max() <= 0.5 + 1e-5

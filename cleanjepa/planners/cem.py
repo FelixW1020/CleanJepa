@@ -18,6 +18,7 @@ class CEMSolver:
         n_steps: Number of CEM refinement iterations.
         var_scale: Initial sampling standard deviation.
         min_std: Lower bound on sampling std to avoid premature collapse.
+        action_clip: Optional symmetric bound [-action_clip, action_clip] on sampled actions.
     """
 
     def __init__(
@@ -29,6 +30,7 @@ class CEMSolver:
         n_steps: int = 30,
         var_scale: float = 1.0,
         min_std: float = 1e-3,
+        action_clip: float | None = None,
     ):
         self.model = model
         self.horizon = horizon
@@ -37,6 +39,7 @@ class CEMSolver:
         self.n_steps = n_steps
         self.var_scale = var_scale
         self.min_std = min_std
+        self.action_clip = action_clip
 
     @torch.no_grad()
     def plan(
@@ -76,6 +79,8 @@ class CEMSolver:
         for _ in range(self.n_steps):
             noise = torch.randn(B, S, self.horizon, action_dim, device=device)
             candidates = mean.unsqueeze(1) + std.unsqueeze(1) * noise  # (B, S, horizon, A)
+            if self.action_clip is not None:
+                candidates = candidates.clamp(-self.action_clip, self.action_clip)
             act_seq = torch.cat([past_flat, candidates.reshape(B * S, self.horizon, action_dim)], dim=1)
 
             rollout_emb = self.model.rollout(init_flat, act_seq)

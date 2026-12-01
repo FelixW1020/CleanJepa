@@ -44,7 +44,10 @@ from cleanjepa import (
     SIGReg,
     VICReg,
     ViTEncoder,
+    enable_fast_math,
     latent_diagnostics,
+    make_adamw,
+    maybe_compile,
     rollout_mse,
 )
 from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
@@ -84,6 +87,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--weight-decay", type=float, default=1e-3)
     p.add_argument("--grad-clip", type=float, default=1.0)
     p.add_argument("--amp", choices=["none", "bf16", "fp16"], default="none", help="Mixed-precision mode.")
+    p.add_argument("--compile", choices=["none", "default", "reduce-overhead"], default="none", help="Optional torch.compile mode.")
     p.add_argument("--seed", type=int, default=3072)
     p.add_argument("--num-workers", type=int, default=4)
     # Checkpointing & logging
@@ -118,6 +122,7 @@ def _append_jsonl(path: Path, record: dict[str, float | int]) -> None:
 def main() -> None:
     args = parse_args()
     torch.manual_seed(args.seed)
+    enable_fast_math()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp, amp_dtype, use_scaler = _resolve_amp(args.amp, device)
 
@@ -138,13 +143,15 @@ def main() -> None:
         )
         action_dim = dataset.action_dim
 
+    num_workers = 0 if args.synthetic else args.num_workers
     loader = DataLoader(
         dataset,
         batch_size=min(args.batch_size, len(dataset)),
         shuffle=True,
         drop_last=True,
-        num_workers=0 if args.synthetic else args.num_workers,
+        num_workers=num_workers,
         pin_memory=(device.type == "cuda"),
+        persistent_workers=(num_workers > 0),
     )
 
     if args.encoder == "dinov2":
@@ -180,7 +187,11 @@ def main() -> None:
     hoyer_fn = HoyerChangeReg(num_blocks=args.hoyer_blocks).to(device) if args.hoyer_weight > 0 else None
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=args.weight_decay)
+    optimizer = make_adamw(trainable_params, lr=args.lr, weight_decay=args.weight_decay, device=device)
+    if args.compile != "none":
+        # Compile encoder and predictor submodules cleanly (keeps checkpoint state_dict keys clean)
+        model.encoder = maybe_compile(model.encoder, mode=args.compile)
+        model.predictor = maybe_compile(model.predictor, mode=args.compile)
     total_steps = args.epochs * len(loader)
     warmup_steps = max(1, total_steps // 20)
 
@@ -319,7 +330,7 @@ def main() -> None:
             out = Path(args.save_dir)
             out.mkdir(parents=True, exist_ok=True)
             ckpt_payload = {
-                "model": model.state_dict(),
+                "model": {k.replace("._orig_mod.", "."): v for k, v in model.state_dict().items()},
                 "optimizer": optimizer.state_dict(),
                 "scheduler": scheduler.state_dict(),
                 "args": vars(args),
