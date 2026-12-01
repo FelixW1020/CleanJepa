@@ -6,7 +6,6 @@ import math
 import os
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -405,30 +404,24 @@ def test_eval_restores_predictor_topology(monkeypatch, tmp_path, factorized):
 
 
 def test_eval_preflight_reports_no_benchmark_result(monkeypatch, tmp_path, capsys):
+    h5py = pytest.importorskip("h5py")
+    pytest.importorskip("hdf5plugin")
     np = pytest.importorskip("numpy")
     train_wm = _load_recipe("train_wm")
     monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
     _train(monkeypatch, train_wm, "--data", "unused.h5", "--epochs", "1", "--save-dir", str(tmp_path / "real"))
     _train(monkeypatch, train_wm, "--synthetic", "--epochs", "1", "--save-dir", str(tmp_path / "synthetic"))
 
-    class FakeDataset:
-        """One 27-step episode, so only steps 0 and 1 have a goal 25 steps later."""
-
-        column_names = ["episode_idx", "step_idx", "action"]
-
-        def __init__(self, name, keys_to_cache):
-            pass
-
-        def get_col_data(self, col):
-            return {"episode_idx": np.zeros(27, int), "step_idx": np.arange(27), "action": np.zeros((27, 2))}[col]
-
-    swm = types.ModuleType("stable_worldmodel")
-    swm.data = types.SimpleNamespace(HDF5Dataset=FakeDataset)
-    monkeypatch.setitem(sys.modules, "stable_worldmodel", swm)
+    # Only steps 0 and 1 of the 27-step episode have a goal 25 steps later. The other is too short.
+    data = tmp_path / "data.h5"
+    with h5py.File(data, "w") as f:
+        f["episode_idx"] = np.repeat([7, 3], [27, 10])
+        f["step_idx"] = np.concatenate([np.arange(27), np.arange(10)])
+        f["action"] = np.zeros((37, 2), dtype=np.float32)
     eval_wm, out = _load_recipe("eval_wm"), tmp_path / "result.json"
 
     def run(run_name, num_eval):
-        argv = ["eval_wm.py", "--ckpt", str(tmp_path / run_name / "epoch_01.pt"), "--env", "pusht", "--dataset", "fake"]
+        argv = ["eval_wm.py", "--ckpt", str(tmp_path / run_name / "epoch_01.pt"), "--env", "pusht", "--data", str(data)]
         monkeypatch.setattr(sys, "argv", [*argv, "--num-eval", num_eval, "--out", str(out)])
         eval_wm.main()
 

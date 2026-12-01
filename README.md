@@ -106,10 +106,10 @@ python recipes/train_vjepa.py
 
 ### 4. Planning evaluation preflight (CEM / MPPI / Gradient Planner)
 
-`eval_wm.py` loads a checkpoint, builds a planner, samples start states, and checks that the action dimensions and frameskip match the dataset and environment preset. It requires `pip install 'stable-worldmodel[env]'`. It does not run the planner. Environment rollouts are **not implemented yet**, so it does not report a success rate.
+`eval_wm.py` loads a checkpoint, builds a planner, samples start states, and checks that the action dimensions and frameskip match the dataset and environment preset. It reads the HDF5 file directly and requires `pip install -e ".[wm]"`. It does not run the planner. Environment rollouts are **not implemented yet**, so it does not report a success rate.
 
 ```bash
-python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --dataset pusht_c1 --planner cem
+python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --data /path/to/pusht_c1.h5 --planner cem
 ```
 
 ---

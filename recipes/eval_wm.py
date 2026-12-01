@@ -1,15 +1,18 @@
 """Preflight check for zero-shot planning evaluation of CleanJepa world models.
 
-Loads a checkpoint, builds the selected planner (`cem` | `mppi` | `grad`), and samples valid
-start states from a `stable-worldmodel` dataset (TwoRoom / Reacher / PushT / Cube).
+Loads a checkpoint, builds the selected planner (`cem` | `mppi` | `grad`), checks that the
+checkpoint's actions match the dataset and environment preset, and samples valid start states.
 
 Environment rollouts are NOT implemented yet: this script never runs the planner or an
 environment, and reports no success rate.
 
-Requires `pip install 'stable-worldmodel[env]'`; the base package alone lacks OpenCV (`cv2`).
+Requires `pip install -e '.[wm]'`. The HDF5 file is read directly, as in training, because
+`stable-worldmodel` 0.1.1 can no longer open HDF5 datasets. Future environment rollouts will need
+`stable-worldmodel[env]`. It installs on Python 3.12, but on 3.13 its `labmaze` dependency has to be
+built from source with Bazel.
 
 Example:
-  python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --dataset pusht_c1 --planner cem
+  python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --data /path/to/pusht_c1.h5 --planner cem
 """
 
 from __future__ import annotations
@@ -114,7 +117,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Preflight-check a checkpoint for planning evaluation (runs no rollouts).")
     p.add_argument("--ckpt", type=str, required=True, help="Path to checkpoint saved by recipes/train_wm.py.")
     p.add_argument("--env", choices=list(ENV_PRESETS), required=True)
-    p.add_argument("--dataset", type=str, required=True, help="Dataset name in STABLEWM_HOME (e.g. pusht_c1).")
+    p.add_argument("--data", type=str, required=True, help="Path to HDF5 trajectory file (e.g. pusht_c1.h5).")
     p.add_argument("--planner", choices=["cem", "mppi", "grad"], default="cem")
     p.add_argument("--num-eval", type=int, default=50)
     p.add_argument("--num-samples", type=int, default=300)
@@ -124,29 +127,28 @@ def main() -> None:
     args = p.parse_args()
 
     try:
+        import h5py
+        import hdf5plugin  # noqa: F401
         import numpy as np
-        import stable_worldmodel as swm
     except ImportError as exc:
-        raise SystemExit(
-            "recipes/eval_wm.py could not import its dependencies. Run: "
-            f"pip install 'stable-worldmodel[env]' (import error: {exc})"
-        ) from exc
+        raise SystemExit(f"Install the HDF5 extras (`pip install -e '.[wm]'`) to run eval_wm.py ({exc}).") from exc
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, cfg, action_stats = load_model_from_ckpt(args.ckpt, device)
     preset = ENV_PRESETS[args.env]
     planner = build_planner(args.planner, model, preset["horizon"], args.num_samples, args.n_steps)
 
-    dataset = swm.data.HDF5Dataset(args.dataset, keys_to_cache=["action"])
-    ep_col = "episode_idx" if "episode_idx" in dataset.column_names else "ep_idx"
-    raw_action_dim = int(dataset.get_col_data("action").shape[-1])
+    with h5py.File(args.data, "r") as f:
+        ep_ids = f["episode_idx" if "episode_idx" in f else "ep_idx"][:]
+        steps = f["step_idx"][:]
+        raw_action_dim = int(f["action"].shape[-1])
     check_compatible(cfg, model.action_encoder.net[0].in_features, raw_action_dim, preset["action_block"])
-    ep_ids = dataset.get_col_data(ep_col)
-    steps = dataset.get_col_data("step_idx")
 
     # A start is valid if its goal frame, goal_offset steps later, is still in the episode (as in LeWM).
-    max_step_by_ep = {int(e): int(steps[ep_ids == e].max()) for e in np.unique(ep_ids)}
-    valid = np.nonzero([int(s) <= max_step_by_ep[int(e)] - preset["goal_offset"] for e, s in zip(ep_ids, steps, strict=True)])[0]
+    _, ep_index = np.unique(ep_ids, return_inverse=True)
+    max_step = np.zeros(ep_index.max() + 1, dtype=steps.dtype)
+    np.maximum.at(max_step, ep_index, steps)
+    valid = np.nonzero(steps <= max_step[ep_index] - preset["goal_offset"])[0]
     if len(valid) < args.num_eval:
         raise SystemExit(f"Only {len(valid)} valid start states, but --num-eval is {args.num_eval}.")
     rng = np.random.default_rng(args.seed)
