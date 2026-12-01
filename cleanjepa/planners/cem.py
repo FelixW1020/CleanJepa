@@ -52,7 +52,7 @@ class CEMSolver:
             init_pixels: (B, H, C, H_img, W_img) history frames.
             goal_pixels: (B, 1, C, H_img, W_img) target goal frame.
             action_dim: Dimensionality of each action step.
-            past_actions: Optional (B, H, action_dim) actions corresponding to history frames.
+            past_actions: Optional (B, H - 1, action_dim) past transitions between history frames.
         """
         B, H = init_pixels.shape[:2]
         S = self.num_samples
@@ -62,9 +62,13 @@ class CEMSolver:
         goal_emb = self.model.encode_pixels(goal_pixels)[:, -1]  # (B, ...)
         init_flat = init_emb.unsqueeze(1).expand(B, S, *init_emb.shape[1:]).reshape(B * S, *init_emb.shape[1:])
 
+        # H history frames have H - 1 transitions between them; action[H - 1] is the first planned action.
+        n_past = max(0, H - 1)
         if past_actions is None:
-            past_actions = torch.zeros(B, H, action_dim, device=device, dtype=init_pixels.dtype)
-        past_flat = past_actions.unsqueeze(1).expand(B, S, H, action_dim).reshape(B * S, H, action_dim)
+            past_actions = torch.zeros(B, n_past, action_dim, device=device, dtype=init_pixels.dtype)
+        else:
+            past_actions = past_actions[:, :n_past]
+        past_flat = past_actions.unsqueeze(1).expand(B, S, n_past, action_dim).reshape(B * S, n_past, action_dim)
 
         mean = torch.zeros(B, self.horizon, action_dim, device=device)
         std = torch.full((B, self.horizon, action_dim), self.var_scale, device=device)

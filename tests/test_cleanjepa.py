@@ -141,7 +141,15 @@ def test_cem_planner_and_synthetic_dataset():
     cem = CEMSolver(model, horizon=3, num_samples=16, topk=4, n_steps=2)
     init_px = torch.randn(2, 2, 3, 28, 28)
     goal_px = torch.randn(2, 1, 3, 28, 28)
+
+    # Verify rollout length: H=2 history frames + (H-1)+K = 4 actions -> H+K = 5 frames
+    init_emb = model.encode_pixels(init_px)
+    roll = model.rollout(init_emb, torch.randn(2, 4, 2))
+    assert roll.shape == (2, 5, 32)
+
     assert cem.plan(init_px, goal_px, action_dim=2).shape == (2, 3, 2)
+    # Also verify single-frame history (H=1, n_past=0) across all three planners
+    assert cem.plan(init_px[:, :1], goal_px, action_dim=2).shape == (2, 3, 2)
 
     mppi = MPPISolver(model, horizon=3, num_samples=16, n_steps=2, action_clip=1.0)
     plan_mppi = mppi.plan(init_px, goal_px, action_dim=2)

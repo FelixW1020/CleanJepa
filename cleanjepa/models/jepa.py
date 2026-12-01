@@ -119,11 +119,12 @@ class JEPAWorldModel(nn.Module):
         """Autoregressively roll out latent states.
 
         Args:
-            init_emb: (B, H, D) or (B, H, N, D) initial encoded history.
-            action_seq: (B, H + K, action_dim) action sequence for history + K future steps.
+            init_emb: (B, H, D) or (B, H, N, D) initial encoded history [s_0, ..., s_{H-1}].
+            action_seq: (B, H - 1 + K, action_dim) actions [a_0, ..., a_{H-2}, a_{H-1}, ..., a_{H+K-2}]
+                where a_t transitions s_t -> s_{t+1} (H - 1 past transitions + K future actions).
 
         Returns:
-            Full trajectory embeddings of shape (B, H + K + 1, ...).
+            Full trajectory embeddings of shape (B, H + K, ...).
         """
         H = init_emb.size(1)
         total_steps = action_seq.size(1)

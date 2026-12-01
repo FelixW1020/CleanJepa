@@ -55,9 +55,13 @@ class MPPISolver:
         goal_emb = self.model.encode_pixels(goal_pixels)[:, -1]
         init_flat = init_emb.unsqueeze(1).expand(B, S, *init_emb.shape[1:]).reshape(B * S, *init_emb.shape[1:])
 
+        # H history frames have H - 1 transitions between them; action[H - 1] is the first planned action.
+        n_past = max(0, H - 1)
         if past_actions is None:
-            past_actions = torch.zeros(B, H, action_dim, device=device, dtype=init_pixels.dtype)
-        past_flat = past_actions.unsqueeze(1).expand(B, S, H, action_dim).reshape(B * S, H, action_dim)
+            past_actions = torch.zeros(B, n_past, action_dim, device=device, dtype=init_pixels.dtype)
+        else:
+            past_actions = past_actions[:, :n_past]
+        past_flat = past_actions.unsqueeze(1).expand(B, S, n_past, action_dim).reshape(B * S, n_past, action_dim)
 
         mean = torch.zeros(B, self.horizon, action_dim, device=device)
 
