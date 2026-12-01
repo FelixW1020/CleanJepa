@@ -6,11 +6,10 @@ so it plugs directly into `JEPAWorldModel` with zero architecture changes.
 
 from __future__ import annotations
 
-import math
-
 import torch
-import torch.nn.functional as F
 from torch import nn
+
+from cleanjepa.models.vit import pool_patch_tokens
 
 DINOV2_DIMS = {
     "dinov2_vits14": 384,
@@ -89,9 +88,4 @@ class FrozenDINOv2Encoder(nn.Module):
         if return_tokens != "patches":
             raise ValueError(f"Unsupported return_tokens={return_tokens!r} for FrozenDINOv2Encoder")
 
-        if pool > 1:
-            B, N, D = tok.shape
-            g = int(math.isqrt(N))
-            tok = tok.transpose(1, 2).reshape(B, D, g, g)
-            tok = F.avg_pool2d(tok, kernel_size=pool, stride=pool).flatten(2).transpose(1, 2)
-        return tok
+        return pool_patch_tokens(tok, pool)

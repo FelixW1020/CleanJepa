@@ -9,6 +9,19 @@ import torch.nn.functional as F
 from torch import nn
 
 
+def pool_patch_tokens(tokens: torch.Tensor, pool: int) -> torch.Tensor:
+    """Average-pool a square grid of patch tokens: (B, N, D) -> (B, N / pool^2, D)."""
+    if pool == 1:
+        return tokens
+    B, N, D = tokens.shape
+    g = math.isqrt(N)
+    # avg_pool2d would silently drop the rows and columns that do not fit.
+    if pool < 1 or g * g != N or g % pool != 0:
+        raise ValueError(f"Cannot pool {N} tokens by {pool}: need a full square grid with a side divisible by pool")
+    grid = tokens.transpose(1, 2).reshape(B, D, g, g)
+    return F.avg_pool2d(grid, kernel_size=pool, stride=pool).flatten(2).transpose(1, 2)
+
+
 class TransformerBlock(nn.Module):
     def __init__(self, dim: int, heads: int, mlp_ratio: float = 4.0, dropout: float = 0.0):
         super().__init__()
@@ -122,11 +135,5 @@ class ViTEncoder(nn.Module):
         if return_tokens == "all":
             return x
         if return_tokens == "patches":
-            tok = x[:, 1:]
-            if pool > 1:
-                g = int(math.isqrt(tok.size(1)))
-                tok = tok.transpose(1, 2).reshape(B, self.embed_dim, g, g)
-                tok = F.avg_pool2d(tok, kernel_size=pool, stride=pool)
-                tok = tok.flatten(2).transpose(1, 2)
-            return tok
+            return pool_patch_tokens(x[:, 1:], pool)
         raise ValueError(f"Unknown return_tokens={return_tokens!r}")

@@ -27,6 +27,10 @@ class JEPAWorldModel(nn.Module):
         predictor_mlp_dim: FFN width in predictor.
         projector_hidden_dim: Hidden dimension of projector MLPs.
         dropout: Predictor dropout.
+        factorized_predictor: Use factorized space-time attention (patches only).
+        use_projector: Project encoder features before prediction. Set to False to predict raw
+            encoder features (DINO-WM): with a frozen encoder the targets are then fixed and cannot
+            collapse, whereas a trainable projector still can. Requires embed_dim == encoder.embed_dim.
     """
 
     def __init__(
@@ -46,12 +50,21 @@ class JEPAWorldModel(nn.Module):
         projector_hidden_dim: int = 2048,
         dropout: float = 0.1,
         factorized_predictor: bool = False,
+        use_projector: bool = True,
     ):
         super().__init__()
         if representation not in ("cls", "patches"):
             raise ValueError(f"Unsupported representation={representation!r}")
         if head_mode not in ("direct", "residual"):
             raise ValueError(f"Unsupported head_mode={head_mode!r}")
+        if representation == "patches" and (pool < 1 or encoder.grid_size % pool != 0):
+            raise ValueError(f"pool={pool} must divide the encoder grid size {encoder.grid_size}")
+        if not use_projector and embed_dim != encoder.embed_dim:
+            raise ValueError(
+                f"use_projector=False needs embed_dim == encoder.embed_dim, got {embed_dim} != {encoder.embed_dim}"
+            )
+        if not use_projector and relu_out:
+            raise ValueError("relu_out=True needs use_projector=True to make the targets non-negative")
 
         self.encoder = encoder
         self.representation = representation
@@ -60,7 +73,11 @@ class JEPAWorldModel(nn.Module):
         self.history_size = history_size
         self.embed_dim = embed_dim
 
-        self.projector = MLPProjector(encoder.embed_dim, embed_dim, projector_hidden_dim, relu_out=relu_out)
+        self.projector: nn.Module = (
+            MLPProjector(encoder.embed_dim, embed_dim, projector_hidden_dim, relu_out=relu_out)
+            if use_projector
+            else nn.Identity()
+        )
         self.action_encoder = ActionEmbedder(action_dim, embed_dim)
 
         if representation == "cls":
