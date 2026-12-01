@@ -130,13 +130,32 @@ def cleanup_distributed() -> None:
         dist.destroy_process_group()
 
 
+class _AllGather(torch.autograd.Function):
+    """All-gather along dim 0 whose backward sums the gradients from every rank."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor) -> torch.Tensor:
+        gathered = [torch.empty_like(x) for _ in range(dist.get_world_size())]
+        dist.all_gather(gathered, x.contiguous())
+        return torch.cat(gathered, dim=0)
+
+    @staticmethod
+    def backward(ctx, grad: torch.Tensor) -> torch.Tensor:
+        # Every rank's loss depends on this rank's samples. Keeping only the local gradient would,
+        # once DDP averages over ranks, shrink the regularizer gradient by 1 / world_size.
+        grad = grad.contiguous().clone()
+        dist.all_reduce(grad)
+        return grad.chunk(dist.get_world_size(), dim=0)[dist.get_rank()]
+
+
 def all_gather_with_grad(x: torch.Tensor) -> torch.Tensor:
-    """Gather tensors along batch dim 0 across DDP ranks while keeping local gradients."""
+    """Differentiably gather (B, ...) tensors from all DDP ranks into (B * world_size, ...).
+
+    When each rank computes a loss on the gathered batch and DDP averages parameter gradients, the
+    result is the full-batch gradient of the loss averaged over ranks. Ranks may therefore draw
+    different random SIGReg projections. Every rank must pass the same shape (use `drop_last=True`)
+    and run the matching backward pass.
+    """
     if not (dist.is_available() and dist.is_initialized()) or dist.get_world_size() == 1:
         return x
-    world_size = dist.get_world_size()
-    rank = dist.get_rank()
-    gathered = [torch.empty_like(x) for _ in range(world_size)]
-    dist.all_gather(gathered, x.detach())
-    gathered[rank] = x
-    return torch.cat(gathered, dim=0)
+    return _AllGather.apply(x)

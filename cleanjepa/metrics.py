@@ -31,6 +31,9 @@ def _flatten_samples(emb: torch.Tensor) -> torch.Tensor:
 def effective_rank(emb: torch.Tensor, eps: float = 1e-12) -> torch.Tensor:
     """Compute Roy & Vetterli spectral effective rank of centered embeddings in [1, min(M, D)].
 
+    This is scale-invariant, so it cannot detect collapse on its own: embeddings that have shrunk
+    to near-zero noise can still score high. Always check it together with `emb_std`.
+
     Args:
         emb: Latent embeddings of shape (B, D), (B, T, D), or (B, T, N, D).
         eps: Numerical floor for eigenvalues and logarithm.
