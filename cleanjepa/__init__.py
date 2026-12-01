@@ -1,5 +1,6 @@
 """CleanJepa: minimal, composable PyTorch implementations of JEPA and latent world models."""
 
+from cleanjepa.metrics import effective_rank, latent_diagnostics, rollout_mse
 from cleanjepa.models import (
     ActionEmbedder,
     ARPredictor,
@@ -38,4 +39,7 @@ __all__ = [
     "VICReg",
     "VideoViTEncoder",
     "ViTEncoder",
+    "effective_rank",
+    "latent_diagnostics",
+    "rollout_mse",
 ]

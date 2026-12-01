@@ -164,6 +164,7 @@ CleanJepa/
 │   │   ├── cem.py           # Batched Cross-Entropy Method (CEM) planner
 │   │   ├── mppi.py          # Batched MPPI planner
 │   │   └── grad.py          # Differentiable gradient-based latent planner
+│   ├── metrics.py           # Latent collapse diagnostics (effective rank, std, rollout MSE)
 │   └── data/
 │       └── trajectory.py    # HDF5 trajectory dataset + synthetic smoke dataset
 ├── recipes/

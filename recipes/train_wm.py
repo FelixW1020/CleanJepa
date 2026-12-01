@@ -1,17 +1,19 @@
 """CleanRL-style standalone training script for JEPA World Models.
 
 Supports composing any combination of:
+  - Encoder        : vit (trainable ViT) | dinov2 (frozen DINOv2 for DINO-WM)
   - Representation : cls (LeWM) | patches (Token-JEPA)
   - Prediction head: direct | residual
   - Anti-collapse  : sigreg (LeWM) | rdmreg (LpWM) | vicreg
   - Temporal reg   : optional scale-invariant Hoyer block-sparse change regularizer (--hoyer-weight > 0)
+  - Experiment infra: AMP (--amp bf16|fp16), collapse diagnostics, JSONL / W&B logging, --resume
 
 Examples:
   # Instant synthetic smoke test on CPU/GPU
   python recipes/train_wm.py --synthetic --epochs 2
 
-  # Original LeWM (CLS + direct + SIGReg)
-  python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg
+  # Original LeWM (CLS + direct + SIGReg) with bf16 AMP and checkpointing
+  python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg --amp bf16 --save-dir runs/pusht_lewm
 
   # CLS + Hoyer scale-invariant block-sparse change regularization
   python recipes/train_wm.py --data /path/to/pusht_c1.h5 --rep cls --head direct --reg sigreg --hoyer-weight 0.15
@@ -26,6 +28,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import time
 from pathlib import Path
@@ -41,6 +44,8 @@ from cleanjepa import (
     SIGReg,
     VICReg,
     ViTEncoder,
+    latent_diagnostics,
+    rollout_mse,
 )
 from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
 
@@ -72,23 +77,49 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--rdm-shift", type=float, default=-0.5)
     p.add_argument("--hoyer-weight", type=float, default=0.0)
     p.add_argument("--hoyer-blocks", type=int, default=16)
-    # Optimization
+    # Optimization & runtime
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=128)
     p.add_argument("--lr", type=float, default=5e-5)
     p.add_argument("--weight-decay", type=float, default=1e-3)
     p.add_argument("--grad-clip", type=float, default=1.0)
+    p.add_argument("--amp", choices=["none", "bf16", "fp16"], default="none", help="Mixed-precision mode.")
     p.add_argument("--seed", type=int, default=3072)
     p.add_argument("--num-workers", type=int, default=4)
-    p.add_argument("--save-dir", type=str, default=None)
+    # Checkpointing & logging
+    p.add_argument("--save-dir", type=str, default=None, help="Directory for checkpoints and metrics.jsonl.")
+    p.add_argument("--resume", type=str, default=None, help="Checkpoint path to resume training from.")
     p.add_argument("--log-every", type=int, default=50)
+    p.add_argument("--wandb", action="store_true", help="Log metrics to Weights & Biases (requires `wandb`).")
+    p.add_argument("--wandb-project", type=str, default="cleanjepa")
+    p.add_argument("--run-name", type=str, default=None)
     return p.parse_args()
+
+
+def _resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, bool]:
+    """Return (use_amp, amp_dtype, use_grad_scaler) with safe CPU fallback."""
+    if amp == "none":
+        return False, torch.float32, False
+    if amp == "bf16":
+        return True, torch.bfloat16, False
+    # fp16 requires CUDA for GradScaler; fall back to bf16 on CPU
+    if device.type != "cuda":
+        print("[CleanJepa] --amp fp16 is only supported on CUDA; falling back to bf16 on CPU.")
+        return True, torch.bfloat16, False
+    return True, torch.float16, True
+
+
+def _append_jsonl(path: Path, record: dict[str, float | int]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
 
 
 def main() -> None:
     args = parse_args()
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_amp, amp_dtype, use_scaler = _resolve_amp(args.amp, device)
 
     if args.synthetic:
         img_size = 56 if args.img_size == 224 else args.img_size
@@ -160,59 +191,147 @@ def main() -> None:
         return 0.5 * (1.0 + math.cos(math.pi * progress))
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+    scaler = (
+        torch.amp.GradScaler("cuda")
+        if (use_scaler and hasattr(torch.amp, "GradScaler"))
+        else (torch.cuda.amp.GradScaler() if use_scaler else None)
+    )
 
-    n_params = sum(p.numel() for p in model.parameters()) / 1e6
-    print(f"[CleanJepa] device={device} params={n_params:.2f}M rep={args.rep} head={args.head} reg={args.reg} hoyer={args.hoyer_weight}")
-
+    start_epoch = 1
     global_step = 0
-    for epoch in range(1, args.epochs + 1):
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location=device)
+        model.load_state_dict(ckpt["model"])
+        if "optimizer" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer"])
+        if "scheduler" in ckpt:
+            scheduler.load_state_dict(ckpt["scheduler"])
+        if "scaler" in ckpt and scaler is not None:
+            scaler.load_state_dict(ckpt["scaler"])
+        start_epoch = int(ckpt.get("epoch", 0)) + 1
+        global_step = int(ckpt.get("global_step", (start_epoch - 1) * len(loader)))
+        print(f"[CleanJepa] resumed from {args.resume} (next epoch={start_epoch}, global_step={global_step})")
+
+    wandb_run = None
+    if args.wandb:
+        try:
+            import wandb
+        except ImportError as exc:
+            raise SystemExit("Install optional logging extra (`pip install -e '.[logging]'`) to use --wandb.") from exc
+        wandb_run = wandb.init(project=args.wandb_project, name=args.run_name, config=vars(args))
+
+    metrics_path = Path(args.save_dir) / "metrics.jsonl" if args.save_dir else None
+    n_params = sum(p.numel() for p in model.parameters()) / 1e6
+    print(
+        f"[CleanJepa] device={device} amp={args.amp} params={n_params:.2f}M "
+        f"rep={args.rep} head={args.head} reg={args.reg} hoyer={args.hoyer_weight}"
+    )
+
+    for epoch in range(start_epoch, args.epochs + 1):
         model.train()
         t0 = time.time()
+        last_pixels: torch.Tensor | None = None
+        last_actions: torch.Tensor | None = None
+
         for step, batch in enumerate(loader, start=1):
             pixels = batch["pixels"].to(device, non_blocking=True)
             actions = batch["action"].to(device, non_blocking=True)
+            last_pixels, last_actions = pixels, actions
 
-            emb = model.encode_pixels(pixels)
-            act_emb = model.encode_actions(actions)
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                emb = model.encode_pixels(pixels)
+                act_emb = model.encode_actions(actions)
 
-            ctx_emb, tgt_emb = emb[:, : args.history_size], emb[:, 1:]
-            ctx_act = act_emb[:, : args.history_size]
-            pred_emb = model.predict(ctx_emb, ctx_act)
+                ctx_emb, tgt_emb = emb[:, : args.history_size], emb[:, 1:]
+                ctx_act = act_emb[:, : args.history_size]
+                pred_emb = model.predict(ctx_emb, ctx_act)
 
-            pred_loss = (pred_emb - tgt_emb).pow(2).mean()
-            if args.reg == "sigreg":
-                reg_loss = reg_fn(emb)
-                reg_stats: dict[str, torch.Tensor] = {}
-            else:
-                reg_loss, reg_stats = reg_fn(emb)
+                pred_loss = (pred_emb.float() - tgt_emb.float()).pow(2).mean()
+                if args.reg == "sigreg":
+                    reg_loss = reg_fn(emb)
+                    reg_stats: dict[str, torch.Tensor] = {}
+                else:
+                    reg_loss, reg_stats = reg_fn(emb)
 
-            loss = pred_loss + args.reg_weight * reg_loss
+                loss = pred_loss + args.reg_weight * reg_loss
 
-            hoyer_stats: dict[str, torch.Tensor] = {}
-            if hoyer_fn is not None:
-                hoyer_loss, hoyer_stats = hoyer_fn(tgt_emb - ctx_emb)
-                loss = loss + args.hoyer_weight * hoyer_loss
+                hoyer_stats: dict[str, torch.Tensor] = {}
+                if hoyer_fn is not None:
+                    hoyer_loss, hoyer_stats = hoyer_fn(tgt_emb - ctx_emb)
+                    loss = loss + args.hoyer_weight * hoyer_loss
 
             optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
-            optimizer.step()
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(trainable_params, args.grad_clip)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(trainable_params, args.grad_clip)
+                optimizer.step()
             scheduler.step()
             global_step += 1
 
             if step % args.log_every == 0 or step == len(loader):
-                extra = " ".join(f"{k}={v.item():.3f}" for k, v in {**reg_stats, **hoyer_stats}.items())
+                diag = latent_diagnostics(emb)
+                merged = {**reg_stats, **hoyer_stats, **diag}
+                extra = " ".join(f"{k}={v.item():.3f}" for k, v in merged.items())
+                lr_now = scheduler.get_last_lr()[0]
                 print(
                     f"epoch {epoch:02d}/{args.epochs} step {step:04d}/{len(loader)} | "
-                    f"loss={loss.item():.4f} pred={pred_loss.item():.4f} {args.reg}={reg_loss.item():.4f} {extra}"
+                    f"loss={loss.item():.4f} pred={pred_loss.item():.4f} {args.reg}={reg_loss.item():.4f} "
+                    f"lr={lr_now:.2e} {extra}"
                 )
+                record: dict[str, float | int] = {
+                    "epoch": epoch,
+                    "step": global_step,
+                    "loss": round(loss.item(), 6),
+                    "pred_loss": round(pred_loss.item(), 6),
+                    "reg_loss": round(reg_loss.item(), 6),
+                    "lr": lr_now,
+                    **{k: round(v.item(), 6) for k, v in merged.items()},
+                }
+                if metrics_path is not None:
+                    _append_jsonl(metrics_path, record)
+                if wandb_run is not None:
+                    wandb_run.log(record, step=global_step)
 
         dt = time.time() - t0
-        print(f"epoch {epoch:02d} done in {dt:.1f}s")
+        roll_str = ""
+        if last_pixels is not None and last_actions is not None:
+            roll = rollout_mse(model, last_pixels, last_actions, init_steps=1)
+            roll_str = " | " + " ".join(f"{k}={v.item():.4f}" for k, v in roll.items())
+            epoch_record: dict[str, float | int] = {
+                "epoch": epoch,
+                "step": global_step,
+                "epoch_time_s": round(dt, 2),
+                **{k: round(v.item(), 6) for k, v in roll.items()},
+            }
+            if metrics_path is not None:
+                _append_jsonl(metrics_path, epoch_record)
+            if wandb_run is not None:
+                wandb_run.log(epoch_record, step=global_step)
+        print(f"epoch {epoch:02d} done in {dt:.1f}s{roll_str}")
+
         if args.save_dir:
             out = Path(args.save_dir)
             out.mkdir(parents=True, exist_ok=True)
-            torch.save({"model": model.state_dict(), "args": vars(args), "epoch": epoch}, out / f"epoch_{epoch:02d}.pt")
+            ckpt_payload = {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "args": vars(args),
+                "epoch": epoch,
+                "global_step": global_step,
+            }
+            if scaler is not None:
+                ckpt_payload["scaler"] = scaler.state_dict()
+            torch.save(ckpt_payload, out / f"epoch_{epoch:02d}.pt")
+
+    if wandb_run is not None:
+        wandb_run.finish()
 
 
 if __name__ == "__main__":

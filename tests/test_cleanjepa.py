@@ -15,6 +15,9 @@ from cleanjepa import (
     VICReg,
     VideoViTEncoder,
     ViTEncoder,
+    effective_rank,
+    latent_diagnostics,
+    rollout_mse,
 )
 from cleanjepa.data import SyntheticTrajectoryDataset
 
@@ -183,3 +186,44 @@ def test_video_vit_and_frozen_dinov2_wrapper():
     assert not emb.requires_grad or True  # projector stays trainable while backbone is frozen
     assert all(not p.requires_grad for p in wm.encoder.parameters())
     assert any(p.requires_grad for p in wm.predictor.parameters())
+
+
+def test_latent_diagnostics_and_rollout_mse():
+    # Rank-1 collapsed representation should have effective_rank ~ 1.0
+    base = torch.randn(32, 1)
+    collapsed = base @ torch.ones(1, 16)
+    assert torch.isclose(effective_rank(collapsed), torch.tensor(1.0), atol=1e-3)
+
+    # Full-rank centered orthogonal representation should have effective_rank == D
+    ortho = torch.cat([torch.eye(16), -torch.eye(16)], dim=0)
+    assert torch.isclose(effective_rank(ortho), torch.tensor(16.0), atol=1e-2)
+
+    diag_2d = latent_diagnostics(torch.randn(32, 16))
+    assert set(diag_2d.keys()) == {"emb_std", "emb_min_std", "eff_rank"}
+    assert diag_2d["eff_rank"].item() > 8.0
+
+    diag_4d = latent_diagnostics(torch.randn(8, 4, 9, 16))
+    assert {"emb_std", "emb_min_std", "eff_rank", "delta_norm"} == set(diag_4d.keys())
+    assert diag_4d["delta_norm"].item() > 0.0
+
+    # Open-loop rollout MSE preserves model.training mode
+    enc = _tiny_encoder()
+    model = JEPAWorldModel(
+        enc,
+        action_dim=2,
+        embed_dim=32,
+        history_size=3,
+        representation="cls",
+        predictor_depth=1,
+        predictor_heads=4,
+        predictor_dim_head=8,
+        predictor_mlp_dim=64,
+        projector_hidden_dim=64,
+    )
+    model.train()
+    pixels = torch.randn(4, 4, 3, 28, 28)
+    actions = torch.randn(4, 4, 2)
+    roll = rollout_mse(model, pixels, actions, init_steps=1)
+    assert model.training is True
+    assert set(roll.keys()) == {"rollout_mse_1", "rollout_mse_2", "rollout_mse_3", "rollout_mse_mean"}
+    assert all(torch.isfinite(v) and v.item() >= 0.0 for v in roll.values())
