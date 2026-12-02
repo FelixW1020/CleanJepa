@@ -53,6 +53,7 @@ from cleanjepa import (
     cleanup_distributed,
     enable_determinism,
     enable_fast_math,
+    eval_mode,
     file_fingerprint,
     gpu_normalize_pixels,
     init_distributed,
@@ -62,7 +63,6 @@ from cleanjepa import (
     rollout_mse,
     run_metadata,
 )
-from cleanjepa._utils import eval_mode
 from cleanjepa.checkpoint import CHECKPOINT_FORMAT, check_format
 from cleanjepa.data import HDF5TrajectoryDataset, ToyTrajectoryDataset, split_episodes
 

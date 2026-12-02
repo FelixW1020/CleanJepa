@@ -1,4 +1,4 @@
-"""Small internal helpers shared across CleanJepa."""
+"""Small helpers shared by the library and the recipes."""
 
 from __future__ import annotations
 

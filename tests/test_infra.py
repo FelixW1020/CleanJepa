@@ -1,12 +1,15 @@
-"""Acceleration helpers, provenance, determinism, and the speed benchmark."""
+"""Acceleration helpers, provenance, determinism, the speed benchmark, and the public API."""
 
+import ast
 import json
 import os
 import sys
+from pathlib import Path
 
 import torch
 from helpers import _load_recipe, _tiny_encoder
 
+import cleanjepa
 from cleanjepa import (
     CEMSolver,
     JEPAWorldModel,
@@ -89,3 +92,33 @@ def test_bench_speed_reports_protocol(monkeypatch, tmp_path):
     assert result["p10_ms"] <= result["median_ms"] <= result["p90_ms"]
     assert result["config"]["steps"] == 3 and "provenance" in result
 
+
+def test_public_api_exports_resolve():
+    assert len(set(cleanjepa.__all__)) == len(cleanjepa.__all__)
+    assert all(hasattr(cleanjepa, name) for name in cleanjepa.__all__)
+    expected = {
+        "ridge_probe", "surprise_scores", "roc_auc", "latent_diagnostics", "effective_rank", "rollout_mse",
+        "make_result", "write_result", "load_results", "summarize", "build_world_model", "load_world_model",
+        "HDF5TrajectoryDataset", "ToyTrajectoryDataset", "split_episodes", "eval_mode",
+    }  # fmt: skip
+    assert expected <= set(cleanjepa.__all__)
+
+
+def test_recipes_import_only_public_library_names():
+    # Recipes are standalone scripts: no recipe imports another recipe or a private library name.
+    recipes = Path(__file__).resolve().parents[1] / "recipes"
+    names = {path.stem for path in recipes.glob("*.py")}
+    for path in sorted(recipes.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                modules, imported = [a.name for a in node.names], []
+            elif isinstance(node, ast.ImportFrom):
+                modules, imported = [node.module or ""], [a.name for a in node.names]
+            else:
+                continue
+            for module in modules:
+                parts = module.split(".")
+                assert parts[0] not in names, f"{path.name} imports the recipe {module}"
+                if parts[0] == "cleanjepa":
+                    assert not any(p.startswith("_") for p in parts), f"{path.name} imports {module}"
+                    assert not any(n.startswith("_") for n in imported), f"{path.name} imports {imported} from {module}"

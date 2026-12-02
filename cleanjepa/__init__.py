@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+# Acceleration and distributed training
 from cleanjepa.accel import (
     all_gather_with_grad,
     cleanup_distributed,
@@ -12,7 +13,24 @@ from cleanjepa.accel import (
     make_adamw,
     maybe_compile,
 )
-from cleanjepa.metrics import effective_rank, latent_diagnostics, rollout_mse
+
+# Checkpoints
+from cleanjepa.checkpoint import CHECKPOINT_FORMAT, build_world_model, load_world_model
+
+# Data
+from cleanjepa.data import HDF5TrajectoryDataset, ToyTrajectoryDataset, split_episodes
+
+# Evaluation
+from cleanjepa.evaluation import (
+    effective_rank,
+    latent_diagnostics,
+    ridge_probe,
+    roc_auc,
+    rollout_mse,
+    surprise_scores,
+)
+
+# Models
 from cleanjepa.models import (
     ActionEmbedder,
     ARPredictor,
@@ -23,44 +41,76 @@ from cleanjepa.models import (
     VideoViTEncoder,
     ViTEncoder,
 )
-from cleanjepa.planners import CEMSolver, GradientPlanner, MPPISolver
+
+# Planners
+from cleanjepa.planners import CEMSolver, GradientPlanner, MPPISolver, build_planner
+
+# Provenance
 from cleanjepa.provenance import file_fingerprint, run_metadata
-from cleanjepa.regularizers import (
-    EMAEncoder,
-    RDMReg,
-    SIGReg,
-    VICReg,
-)
+
+# Regularizers
+from cleanjepa.regularizers import EMAEncoder, RDMReg, SIGReg, VICReg
+
+# Result files
+from cleanjepa.results import load_results, make_result, summarize, write_result
+
+# Utilities
+from cleanjepa.utils import eval_mode
 
 __version__ = "0.1.0"
 
 __all__ = [
-    "ActionEmbedder",
-    "ARPredictor",
-    "CEMSolver",
-    "EMAEncoder",
-    "FrozenDINOv2Encoder",
-    "GradientPlanner",
-    "JEPAWorldModel",
-    "MLPProjector",
-    "MPPISolver",
-    "RDMReg",
-    "SIGReg",
-    "TokenPredictor",
-    "VICReg",
-    "VideoViTEncoder",
-    "ViTEncoder",
+    # Acceleration and distributed training
     "all_gather_with_grad",
     "cleanup_distributed",
-    "effective_rank",
     "enable_determinism",
     "enable_fast_math",
-    "file_fingerprint",
     "gpu_normalize_pixels",
     "init_distributed",
-    "latent_diagnostics",
     "make_adamw",
     "maybe_compile",
+    # Checkpoints
+    "CHECKPOINT_FORMAT",
+    "build_world_model",
+    "load_world_model",
+    # Data
+    "HDF5TrajectoryDataset",
+    "ToyTrajectoryDataset",
+    "split_episodes",
+    # Evaluation
+    "effective_rank",
+    "latent_diagnostics",
+    "ridge_probe",
+    "roc_auc",
     "rollout_mse",
+    "surprise_scores",
+    # Models
+    "ActionEmbedder",
+    "ARPredictor",
+    "FrozenDINOv2Encoder",
+    "JEPAWorldModel",
+    "MLPProjector",
+    "TokenPredictor",
+    "VideoViTEncoder",
+    "ViTEncoder",
+    # Planners
+    "CEMSolver",
+    "GradientPlanner",
+    "MPPISolver",
+    "build_planner",
+    # Provenance
+    "file_fingerprint",
     "run_metadata",
+    # Regularizers
+    "EMAEncoder",
+    "RDMReg",
+    "SIGReg",
+    "VICReg",
+    # Result files
+    "load_results",
+    "make_result",
+    "summarize",
+    "write_result",
+    # Utilities
+    "eval_mode",
 ]
