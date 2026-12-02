@@ -50,9 +50,11 @@ def test_checkpoint_format_versions():
 def test_load_world_model_applies_legacy_defaults(tmp_path):
     # An old --synthetic checkpoint: unresolved image sizes (224, 14) that trained at (56, 7), and
     # no projector_act, factorized, or no_projector flags.
+    # A patch model, because the factorized default only exists for the token predictor.
     torch.manual_seed(0)
-    trained = build_world_model({**TINY_CFG, "img_size": 56, "patch_size": 7, "projector_act": "silu"}, 2)
-    args = {**TINY_CFG, "synthetic": True, "img_size": 224, "patch_size": 14}
+    old = {**TINY_CFG, "rep": "patches"}
+    trained = build_world_model({**old, "img_size": 56, "patch_size": 7, "projector_act": "silu"}, 2)
+    args = {**old, "synthetic": True, "img_size": 224, "patch_size": 14}
     path = tmp_path / "old.pt"
     torch.save({"model": trained.state_dict(), "args": args}, path)
 
