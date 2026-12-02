@@ -4,7 +4,8 @@ A `recipes/train_wm.py` checkpoint is a dict saved with `torch.save`:
 
     {"format": "cleanjepa.wm/v1", "model": state_dict, "args": {flag: value},
      "action_stats": {"mean": (A_raw,), "std": (A_raw,)} or None, "data_fingerprint": ...,
-     "provenance": ..., "args_resolved": True, "epoch": ..., "global_step": ..., optimizer state}
+     "provenance": ..., "args_resolved": True, "pixel_norm": "imagenet", "epoch": ...,
+     "global_step": ..., optimizer state}
 
 Checkpoints written before the format version existed have no "format" key and load as v1. A
 checkpoint from a newer, unknown format is refused instead of being misread.

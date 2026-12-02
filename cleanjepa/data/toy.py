@@ -118,8 +118,8 @@ class ToyTrajectoryDataset(Dataset):
 
     Each item is a dict with `pixels` (T, 3, H, W) float in [0, 1] (not ImageNet-normalized),
     `action` (T, 2) raw actions in [-1, 1], and `pos` (T, 2). `train_wm.py --synthetic` trains on
-    it directly; for normalized actions and planning (`eval_toy.py`), export the episodes to HDF5
-    with `recipes/toy_data.py`.
+    it with ImageNet-normalized pixels (as for the HDF5 export) and raw actions; for normalized
+    actions and planning (`eval_toy.py`), export the episodes to HDF5 with `recipes/toy_data.py`.
 
     Args:
         num_episodes: Number of episodes E.

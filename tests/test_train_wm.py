@@ -19,7 +19,7 @@ from helpers import (
     _write_square_h5,
 )
 
-from cleanjepa import VICReg
+from cleanjepa import VICReg, gpu_normalize_pixels
 from cleanjepa.checkpoint import CHECKPOINT_FORMAT, load_world_model
 from cleanjepa.data import ToyTrajectoryDataset, render
 
@@ -92,6 +92,12 @@ def test_resume_treats_old_sigreg_checkpoints_as_hermite(monkeypatch, tmp_path):
     torch.save(ckpt, path)
     with pytest.raises(SystemExit, match="predates the toy world"):
         _train(monkeypatch, train_wm, *args, "--resume", str(path), "--save-dir", str(tmp_path / "newer"))
+    # Synthetic checkpoints without pixel_norm trained on unnormalized pixels.
+    ckpt["format"] = CHECKPOINT_FORMAT
+    del ckpt["pixel_norm"]
+    torch.save(ckpt, path)
+    with pytest.raises(SystemExit, match="unnormalized pixels"):
+        _train(monkeypatch, train_wm, *args, "--resume", str(path), "--save-dir", str(tmp_path / "newest"))
 
 
 def test_resume_treats_old_vicreg_checkpoints_as_biased(monkeypatch, tmp_path):
@@ -121,7 +127,14 @@ def test_synthetic_trains_on_the_toy_world(monkeypatch, tmp_path):
             super().__init__(**kwargs)
             made.append((kwargs, self))
 
+    normalized = []
+
+    def recorded_normalize(pixels, img_size=None):
+        normalized.append((pixels.clone(), img_size))
+        return gpu_normalize_pixels(pixels, img_size=img_size)
+
     monkeypatch.setattr(train_wm, "ToyTrajectoryDataset", Recorded)
+    monkeypatch.setattr(train_wm, "gpu_normalize_pixels", recorded_normalize)
     _train(monkeypatch, train_wm, "--synthetic", "--epochs", "1", "--seed", "5", "--save-dir", str(tmp_path))
     # history_size 3 -> 4-frame episodes at the TINY_TRAIN_ARGS image size; validation is seeded apart.
     assert [kwargs for kwargs, _ in made] == [
@@ -130,6 +143,10 @@ def test_synthetic_trains_on_the_toy_world(monkeypatch, tmp_path):
     ]
     train = made[0][1]
     assert torch.equal(train[7]["pixels"], render(train.pos[7], 28))  # Float frames in [0, 1].
+    # The model sees them ImageNet-normalized, like the toy world exported to HDF5: every training
+    # batch (256 / 8) and every validation batch (64 / 8) goes through gpu_normalize_pixels.
+    assert len(normalized) == 256 // 8 + 64 // 8
+    assert all(px.dtype == torch.float32 and px.min() >= 0 and px.max() <= 1 and size == 28 for px, size in normalized)
     ckpt = torch.load(tmp_path / "epoch_01.pt", map_location="cpu")
     assert ckpt["args"]["synthetic"] and ckpt["action_stats"] is None
     assert ckpt["model"]["action_encoder.net.0.weight"].shape[1] == 2

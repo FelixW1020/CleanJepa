@@ -179,8 +179,12 @@ def validate(
     img_size: int,
     device: torch.device,
     amp: tuple[bool, torch.dtype],
+    raw_float: bool = False,
 ) -> dict[str, float]:
-    """Mean one-step prediction loss and open-loop rollout MSE on held-out episodes."""
+    """Mean one-step prediction loss and open-loop rollout MSE on held-out episodes.
+
+    `raw_float` marks float pixels in [0, 1] (the toy world) that still need ImageNet normalization.
+    """
     totals: dict[str, float] = {}
     n = 0
     with eval_mode(model):
@@ -188,7 +192,7 @@ def validate(
             if n >= max_batches:
                 break
             pixels = batch["pixels"].to(device, non_blocking=True)
-            if pixels.dtype == torch.uint8:
+            if pixels.dtype == torch.uint8 or raw_float:
                 pixels = gpu_normalize_pixels(pixels, img_size=img_size)
             actions = batch["action"].to(device, non_blocking=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp[1], enabled=amp[0]):
@@ -218,6 +222,8 @@ def check_resume(
     if args.synthetic and "format" not in ckpt:
         # Synthetic runs saved before checkpoints had a format version used another moving-square dataset.
         raise SystemExit("--resume mismatch: this synthetic checkpoint predates the toy world that --synthetic now uses.")
+    if args.synthetic and ckpt.get("pixel_norm") != "imagenet":
+        raise SystemExit("--resume mismatch: this synthetic checkpoint trained on unnormalized pixels; --synthetic now normalizes them.")
     saved_steps = ckpt.get("steps_per_epoch", steps_per_epoch)
     if saved_steps != steps_per_epoch:
         raise SystemExit(f"--resume mismatch: checkpoint has {saved_steps} steps per epoch, this run has {steps_per_epoch}.")
@@ -247,8 +253,9 @@ def main() -> None:
     img_size, patch_size = args.img_size, args.patch_size
     val_dataset = None
     if args.synthetic:
-        # Toy-world episodes of history_size + 1 frames: float pixels in [0, 1] fed to the encoder
-        # as they are (no ImageNet normalization) and raw actions in [-1, 1]. --frameskip is unused.
+        # Toy-world episodes of history_size + 1 frames: float pixels in [0, 1], ImageNet-normalized
+        # in the loop like the HDF5 frames (so --synthetic matches the toy world exported to HDF5),
+        # and raw actions in [-1, 1]. --frameskip is unused.
         toy = {"episode_len": args.history_size + 1, "size": img_size}
         dataset = ToyTrajectoryDataset(num_episodes=256, seed=args.seed, **toy)
         if args.val_fraction > 0:
@@ -417,7 +424,9 @@ def main() -> None:
 
         for step, batch in enumerate(loader, start=1):
             pixels = batch["pixels"].to(device, non_blocking=True)
-            if pixels.dtype == torch.uint8:
+            if pixels.dtype == torch.uint8 or args.synthetic:
+                # HDF5 frames arrive as uint8 on CUDA (normalized here) or already normalized on CPU;
+                # toy-world frames are floats in [0, 1] and get the same normalization here.
                 pixels = gpu_normalize_pixels(pixels, img_size=img_size)
             actions = batch["action"].to(device, non_blocking=True)
             last_pixels, last_actions = pixels, actions
@@ -494,7 +503,7 @@ def main() -> None:
             if wandb_run is not None:
                 wandb_run.log(epoch_record, step=global_step)
         if main_rank and val_loader is not None:
-            val = validate(model, val_loader, args.val_batches, args.history_size, img_size, device, (use_amp, amp_dtype))
+            val = validate(model, val_loader, args.val_batches, args.history_size, img_size, device, (use_amp, amp_dtype), args.synthetic)
             roll_str += " | " + " ".join(f"{k}={v:.4f}" for k, v in val.items())
             val_record = {"epoch": epoch, "step": global_step, **{k: round(v, 6) for k, v in val.items()}}
             if metrics_path is not None:
@@ -518,6 +527,7 @@ def main() -> None:
                 "provenance": provenance,
                 "steps_per_epoch": len(loader),
                 "args_resolved": True,  # Older checkpoints stored unresolved --synthetic image sizes.
+                "pixel_norm": "imagenet",  # Older --synthetic checkpoints trained on unnormalized pixels.
                 "epoch": epoch,
                 "global_step": global_step,
             }
