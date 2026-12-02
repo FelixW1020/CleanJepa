@@ -31,7 +31,7 @@ The order below reflects dependencies. It is reviewed at the end of every milest
 
 | Milestone | Goal | Builds on | Done when |
 |---|---|---|---|
-| M1 Foundations | Core modules, recipes, run records, held-out validation, probes, multi-GPU training, CI on minimum and latest versions | — | Done |
+| M1 Foundations | Core modules, recipes, run records, held-out validation, probes, multi-GPU training, CI on minimum and latest versions, and an end-to-end check (train, probe, plan) on the toy square world | — | Done |
 | M2 PushT end-to-end check | Train LeWM for one epoch on the official PushT data and evaluate closed-loop planning with the PushT environment adapter | M1 | The result and the exact commands are in the README |
 | M3 Readable performance | Faster training and planning on one GPU | M2, as the baseline to measure against | Before/after timings from `recipes/bench_speed.py` and equivalence tests for each optimization |
 | M4 Built-in environments | Small games such as Slingshot Courier (branch `feat/slingshot-courier`) as fast diagnostics | The M2 evaluation protocol | Oracle success near 100%, a planning protocol that matches each game's success rule, probe and surprise results |
