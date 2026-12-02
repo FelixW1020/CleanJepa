@@ -7,8 +7,9 @@ conventions above apply to Claude in full. The notes below only add how Claude w
 
 ## Before starting work
 
-- Check the request against AGENTS.md §0. If it does not advance the current milestone (M2: reproduce
-  LeWM on PushT) or one of the three pillars, say so and ask before building it.
+- Check the request against AGENTS.md §0. Name the milestone it belongs to. If that is not the
+  current milestone (M2: reproduce LeWM on PushT), say so and ask before building it; later
+  milestones are planned, not rejected.
 - Prefer making existing building blocks faster, smaller, or more reusable over adding new surface.
 
 ## Where code runs
@@ -22,8 +23,9 @@ conventions above apply to Claude in full. The notes below only add how Claude w
 
 ## Branches
 
-- `main` holds the library. Exploratory work (e.g. the Slingshot Courier game on
-  `feat/slingshot-courier`) stays on its own branch and is not merged without an explicit decision.
+- `main` holds the library. Work for a later milestone (e.g. the Slingshot Courier game for M4, on
+  `feat/slingshot-courier`) stays on its own branch until its milestone starts and the maintainer
+  decides to merge it.
 
 ## Reporting
 

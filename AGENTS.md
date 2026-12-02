@@ -1,7 +1,7 @@
 # AGENTS.md — CleanJepa
 
 Mission, scope, and engineering conventions for **CleanJepa**. Read §0 before proposing new work:
-it decides what belongs in this repository.
+it decides what belongs in this repository and in which order.
 
 ## 0. Mission, Scope & Roadmap
 
@@ -48,26 +48,45 @@ mainstream JEPA paradigm and reproduces a published paper baseline end to end.
   caches, request schedulers, custom runtimes), C++/CUDA extensions that need a build step, and
   kernel collections that the training recipes do not use.
 
-### Non-goals
+### Scope that comes later, in order
 
-- Training frameworks or config systems (Hydra, Lightning, trainer classes).
-- Environment suites, games, or benchmark leaderboards. Exploratory work of that kind lives on its
-  own branch (e.g. `feat/slingshot-courier`) and joins `main` only if it serves the reference
-  benchmark or the pillars above.
-- Breadth before depth: no new method until the reference benchmark is reproduced, unless it is
-  needed for that reproduction.
+Training infrastructure, environments and games, more methods, and a leaderboard all matter for the
+project's growth. They are sequenced, not excluded: each builds on the one before it.
+
+- **Small built-in environments and games** (e.g. Slingshot Courier, now on
+  `feat/slingshot-courier`): fast, oracle-backed diagnostics for planners, probes, and surprise
+  tests. Each needs a verified oracle near 100% success and an evaluation protocol that matches its
+  success rule before its numbers count.
+- **More methods**: new mainstream JEPAs on the shared building blocks and evaluated on the same
+  harness, each with documented differences from the official code.
+- **Experiment tooling and configuration**: paper presets, a light config layer, launch and sweep
+  helpers. Recipes keep their explicit training loop: helpers are plain functions, never a trainer
+  class that hides `loss.backward()` and `optimizer.step()`.
+- **Leaderboard**: generated from `cleanjepa.result/v1` files; a row needs at least 3 seeds,
+  provenance, and a reproducible command.
+
+Still out of scope: serving/inference-engine infrastructure (see "Performance policy").
 
 ### Roadmap
 
-| Milestone | Goal | Done when |
-|---|---|---|
-| M1 Foundations | Core modules, recipes, provenance, held-out validation, probes, DDP, CI on min/latest versions | Done |
-| M2 Reference reproduction | LeWM on PushT, end to end | Closed-loop success, ≥3 seeds, mean ± 95% CI vs. the paper, exact commands in the README |
-| M3 Readable performance | Faster training and planning on one GPU | `bench_speed.py` tables before/after each optimization, with equivalence tests |
-| M4 Breadth on the same harness | DINO-WM-style, LpWM, token predictors; I-JEPA/V-JEPA probes | Each with its own documented, reproduced row |
+Revisit this order at the end of every milestone and record any change here.
 
-Work that does not advance the current milestone or a pillar needs an explicit decision from the
-maintainer before it starts.
+| Milestone | Goal | Depends on | Done when |
+|---|---|---|---|
+| M1 Foundations | Core modules, recipes, provenance, held-out validation, probes, DDP, CI on min/latest versions | — | Done |
+| M2 Reference reproduction | LeWM on PushT, end to end; first paper preset and the PushT environment adapter | M1 | Closed-loop success, ≥3 seeds, mean ± 95% CI vs. the paper, exact commands in the README |
+| M3 Readable performance | Faster training and planning on one GPU | M2 (a fixed baseline to measure against) | `bench_speed.py` tables before/after each optimization, with equivalence tests |
+| M4 Built-in environments | Slingshot Courier and similar small games as fast diagnostics | M2 evaluation protocol | Oracle near 100%, stop-aware planning protocol, probe and surprise results with ≥3 seeds |
+| M5 More methods | DINO-WM-style, LpWM, token predictors; I-JEPA/V-JEPA probes; new mainstream JEPAs | M2–M4 harness | Each with a documented, reproduced row on PushT and the built-in environments |
+| M6 Experiment tooling | Paper presets, config layer, launch/sweep helpers | M5 (known shared settings) | Every reproduced row re-runs from one preset command; recipes keep explicit loops |
+| M7 Leaderboard | Public results table across methods and environments | M5, M6 | Generated from result files in CI; every row reproducible |
+
+Why this order: a reproduced reference baseline (M2) is what makes later numbers trustworthy;
+speeding it up first (M3) benefits every later method; environments (M4) give cheap diagnostics
+before methods multiply (M5); configuration (M6) is designed once the shared settings are known;
+a leaderboard (M7) needs several reproduced methods.
+
+Work outside the current milestone needs an explicit decision from the maintainer before it starts.
 
 ## 1. Design Philosophy
 
