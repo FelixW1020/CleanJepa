@@ -1,0 +1,204 @@
+"""Toy square world: dynamics, rendering, HDF5 export, and the train -> probe -> plan pipeline."""
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+from helpers import _load_recipe, _train
+
+from cleanjepa.data import ToyTrajectoryDataset, generate_episodes, oracle_action, render, step
+
+RECIPES = str(Path(__file__).resolve().parents[1] / "recipes")
+TOY_MODEL_ARGS = ["--img-size", "16", "--patch-size", "4", "--frameskip", "1"]
+
+
+def test_step_moves_clips_actions_and_clamps_positions():
+    pos = torch.tensor([[0.5, 0.5], [0.95, 0.05], [0.5, 0.5], [0.2, 0.9]])
+    action = torch.tensor([[1.0, -1.0], [1.0, -1.0], [3.0, -0.5], [0.0, 0.0]])
+    expected = torch.tensor([[0.65, 0.35], [1.0, 0.0], [0.65, 0.425], [0.2, 0.9]])
+    assert torch.allclose(step(pos, action), expected)
+    assert torch.allclose(step(pos[:1], action[:1], step_size=0.5), torch.tensor([[1.0, 0.0]]))
+
+
+def test_render_draws_one_white_square_at_pos():
+    # Known corners: x is the column, y the row, and the square stays inside the frame.
+    corners = {(0.0, 0.0): (0, 0), (1.0, 0.0): (12, 0), (0.0, 1.0): (0, 12), (1.0, 1.0): (12, 12), (0.5, 0.25): (6, 3)}
+    pos = torch.cat([torch.tensor(list(corners)), torch.rand(200, 2, generator=torch.Generator().manual_seed(0))])
+    img = render(pos, dtype=torch.uint8)
+    assert img.shape == (len(pos), 3, 16, 16) and img.dtype == torch.uint8
+    assert set(img.unique().tolist()) == {0, 255}
+    assert torch.equal(img[:, 0], img[:, 1]) and torch.equal(img[:, 0], img[:, 2])
+    assert torch.equal(render(pos), img.float() / 255)
+
+    for i, p in enumerate(pos):
+        white = img[i, 0].nonzero()  # (16, 2) as (row, col)
+        assert len(white) == 16
+        r0, c0 = white.min(dim=0).values.tolist()
+        assert white.max(dim=0).values.tolist() == [r0 + 3, c0 + 3]  # One solid 4x4 block.
+        # Square centre in pixels is 2 + 12 * pos, up to rounding to whole pixels.
+        assert abs(c0 + 2 - (2 + 12 * p[0].item())) <= 0.5 + 1e-6
+        assert abs(r0 + 2 - (2 + 12 * p[1].item())) <= 0.5 + 1e-6
+        if i < len(corners):
+            assert (c0, r0) == list(corners.values())[i]
+
+    # Batched leading dimensions.
+    assert render(pos[:6].reshape(2, 3, 2)).shape == (2, 3, 3, 16, 16)
+
+
+def test_episodes_follow_the_dynamics_and_depend_only_on_seed():
+    data = ToyTrajectoryDataset(num_episodes=5, episode_len=16, seed=3)
+    item = data[2]
+    assert item["pixels"].shape == (16, 3, 16, 16) and item["action"].shape == (16, 2) and item["pos"].shape == (16, 2)
+    assert torch.equal(item["pixels"], render(item["pos"]))
+    assert torch.allclose(step(data.pos[:, :-1], data.action[:, :-1]), data.pos[:, 1:])
+    assert data.action.abs().max() <= 1 and data.pos.min() >= 0 and data.pos.max() <= 1
+
+    again = ToyTrajectoryDataset(num_episodes=5, episode_len=16, seed=3)
+    assert torch.equal(again.pos, data.pos) and torch.equal(again.action, data.action)
+    other, _ = generate_episodes(5, 16, seed=4)
+    assert not torch.equal(other, data.pos)
+
+
+def test_oracle_reaches_reachable_goals_in_the_fewest_steps():
+    eval_toy = _load_recipe("eval_toy")
+    gen = torch.Generator().manual_seed(0)
+    start, goal = eval_toy.sample_tasks(500, 3, 0.15, 0.1, gen)
+    gap = goal - start
+    assert gap.abs().amax(dim=-1).max() <= 3 * 0.15 + 1e-6 and gap.norm(dim=-1).min() > 0.1
+    assert goal.min() >= 0 and goal.max() <= 1
+
+    pos = start.clone()
+    for _ in range(3):
+        pos = step(pos, oracle_action(pos, goal))
+    assert torch.allclose(pos, goal, atol=1e-6)
+
+    # A tiny threshold makes the episode end only at the goal itself, after ceil(max gap / step) steps.
+    out = eval_toy.run_tasks(lambda p: oracle_action(p, goal), start, goal, budget=3, threshold=1e-5, step_size=0.15)
+    assert out["success"].all() and out["final_dist"].max() < 1e-5
+    fewest = torch.ceil(gap.abs().amax(dim=-1) / 0.15 - 1e-5).long()
+    assert torch.equal(out["steps"], fewest)
+
+    # Doing nothing never succeeds, since every goal starts beyond the threshold.
+    still = eval_toy.run_tasks(torch.zeros_like, start, goal, budget=3, threshold=0.1, step_size=0.15)
+    assert not still["success"].any() and torch.allclose(still["final_dist"], gap.norm(dim=-1))
+
+
+def _write_toy(monkeypatch, tmp_path, episodes=12, seed=0):
+    out = tmp_path / "toy" / "toy.h5"
+    argv = ["toy_data.py", "--out", str(out), "--episodes", str(episodes), "--seed", str(seed)]
+    monkeypatch.setattr(sys, "argv", argv)
+    _load_recipe("toy_data").main()
+    return out
+
+
+def test_toy_hdf5_round_trips_through_the_trajectory_dataset(monkeypatch, tmp_path):
+    h5py = pytest.importorskip("h5py")
+    pytest.importorskip("hdf5plugin")
+    from cleanjepa import gpu_normalize_pixels
+    from cleanjepa.data import HDF5TrajectoryDataset
+
+    path = _write_toy(monkeypatch, tmp_path)
+    pos, action = generate_episodes(12, 16, seed=0)
+    with h5py.File(path, "r") as f:
+        assert f["pixels"].dtype.name == "uint8" and f["pixels"].shape == (192, 16, 16, 3)
+        assert torch.equal(torch.from_numpy(f["pos"][:]), pos.reshape(192, 2))
+        assert torch.equal(torch.from_numpy(f["action"][:]), action.reshape(192, 2))
+        pixels = torch.from_numpy(f["pixels"][:]).permute(0, 3, 1, 2)  # (N, H, W, 3) -> (N, 3, H, W)
+        assert torch.equal(pixels, render(pos.reshape(192, 2), dtype=torch.uint8))
+        assert f["episode_idx"][:].tolist() == [e for e in range(12) for _ in range(16)]
+        assert f["step_idx"][:].tolist() == list(range(16)) * 12
+        assert f.attrs["step_size"] == pytest.approx(0.15) and f.attrs["seed"] == 0
+
+    card = (path.parent / "README.md").read_text()
+    assert card.startswith("---\nlicense: mit\n") and "--seed 0" in card and "`pos`" in card
+    _write_toy(monkeypatch, tmp_path)  # Re-running replaces its own card.
+    (path.parent / "README.md").write_text("someone else's readme")
+    with pytest.raises(SystemExit, match="not written by toy_data.py"):
+        _write_toy(monkeypatch, tmp_path)
+
+    data = HDF5TrajectoryDataset(str(path), num_steps=4, frameskip=1, img_size=16)
+    raw = HDF5TrajectoryDataset(str(path), num_steps=4, frameskip=1, img_size=16, return_uint8=True)
+    assert len(data) == 12 * (16 - 3)  # Windows never cross episodes.
+    i = 13 + 5  # Episode 1, frames 5..8.
+    assert int(data.indices[i]) == 16 + 5
+    expected = (action[1, 5:9] - data.act_mean) / data.act_std
+    assert torch.allclose(data[i]["action"], expected, atol=1e-6)
+    assert torch.equal(raw[i]["pixels"], render(pos[1, 5:9], dtype=torch.uint8))
+    assert torch.allclose(data[i]["pixels"], gpu_normalize_pixels(raw[i]["pixels"]), atol=1e-5)
+
+
+def test_toy_pipeline_train_probe_plan(monkeypatch, tmp_path):
+    pytest.importorskip("h5py")
+    pytest.importorskip("hdf5plugin")
+    monkeypatch.syspath_prepend(RECIPES)
+    data = _write_toy(monkeypatch, tmp_path)
+    run = tmp_path / "run"
+    _train(monkeypatch, _load_recipe("train_wm"), *TOY_MODEL_ARGS, "--data", str(data), "--epochs", "1", "--save-dir", str(run))
+    ckpt = run / "epoch_01.pt"
+    saved = torch.load(ckpt, map_location="cpu")
+    assert saved["args"]["frameskip"] == 1 and saved["model"]["action_encoder.net.0.weight"].shape[1] == 2
+    assert saved["action_stats"]["mean"].shape == (2,)
+
+    probe_out = tmp_path / "probe.json"
+    argv = ["probe_wm.py", "--ckpt", str(ckpt), "--data", str(data), "--targets", "pos", "--batch-size", "16"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--out", str(probe_out)])
+    _load_recipe("probe_wm").main()
+    probe = json.loads(probe_out.read_text())["metrics"]
+    assert {"probe_r2/pos[0]", "probe_r2/pos[1]", "surprise_auc"} <= set(probe)
+    assert all(math.isfinite(v) for v in probe.values())
+
+    eval_toy = _load_recipe("eval_toy")
+    for planner in ("cem", "mppi", "grad"):
+        out = tmp_path / f"plan_{planner}.json"
+        argv = ["eval_toy.py", "--ckpt", str(ckpt), "--planner", planner, "--num-eval", "4", "--num-samples", "8",
+                "--n-steps", "2", "--budget", "3", "--out", str(out)]  # fmt: skip
+        monkeypatch.setattr(sys, "argv", argv)
+        eval_toy.main()
+        result = json.loads(out.read_text())
+        metrics = result["metrics"]
+        assert result["schema"] == "cleanjepa.result/v1" and result["kind"] == "plan_toy"
+        assert result["config"]["planner"] == planner and result["config"]["model"]["img_size"] == 16
+        assert metrics["oracle/success_rate"] == 1.0 and metrics["oracle/steps_mean"] <= 3
+        assert metrics["success_rate"] == metrics["planner/success_rate"]
+        assert metrics["planner/success_rate"] in {0.0, 0.25, 0.5, 0.75, 1.0}
+        assert 0 < metrics["planner/steps_mean"] <= 3
+        assert all(math.isfinite(v) for v in metrics.values())
+
+
+def test_planner_policy_maps_normalized_plans_back_to_actions():
+    """A fixed normalized plan is mapped back to raw actions, clipped, and recorded in the history."""
+    eval_toy = _load_recipe("eval_toy")
+
+    class Model(torch.nn.Module):
+        history_size = 2
+
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.zeros(()))
+
+    class Planner:
+        def __init__(self):
+            self.calls = []
+
+        def plan(self, init_pixels, goal_pixels, action_dim, past_actions):
+            self.calls.append((init_pixels.clone(), past_actions.clone()))
+            return torch.full((init_pixels.size(0), 3, action_dim), 0.5)
+
+    mean, std = torch.tensor([0.1, -0.2]), torch.tensor([2.0, 4.0])
+    planner = Planner()
+    goal = torch.tensor([[0.9, 0.9]])
+    policy = eval_toy.PlannerPolicy(Model(), planner, goal, mean, std, img_size=16, size=16)
+    start = torch.tensor([[0.1, 0.1]])
+    out = eval_toy.run_tasks(policy, start, goal, budget=2, threshold=0.01, step_size=0.15)
+    raw = (0.5 * std + mean).clamp(-1, 1)  # [1.0 (clipped from 1.1), 1.8 -> 1.0]
+    assert torch.allclose(raw, torch.tensor([1.0, 1.0]))
+    assert torch.allclose(out["final_dist"], (step(step(start, raw), raw) - goal).norm(dim=-1))
+
+    (frames0, past0), (frames1, past1) = planner.calls
+    assert torch.equal(frames0[:, 0], frames0[:, 1])  # The start frame, repeated.
+    assert torch.allclose(past0, ((torch.zeros(2) - mean) / std).reshape(1, 1, 2))  # The zero action.
+    assert torch.equal(frames1[:, 0], frames0[:, 1]) and not torch.equal(frames1[:, 1], frames1[:, 0])
+    assert torch.allclose(past1, ((raw - mean) / std).reshape(1, 1, 2))  # The executed (clipped) action.
