@@ -22,6 +22,7 @@ import argparse
 import torch
 
 from cleanjepa import file_fingerprint, gpu_normalize_pixels
+from cleanjepa.checkpoint import build_world_model, load_world_model
 from cleanjepa.data import HDF5TrajectoryDataset, split_episodes
 from cleanjepa.evaluation import ridge_probe, roc_auc, surprise_scores
 from cleanjepa.models.jepa import JEPAWorldModel
@@ -63,13 +64,8 @@ def main() -> None:
         import numpy as np
     except ImportError as exc:
         raise SystemExit("Install the HDF5 extras (`pip install -e '.[wm]'`) to run probe_wm.py.") from exc
-    from eval_wm import (  # recipes/ is on sys.path when run as a script
-        build_model,
-        load_model_from_ckpt,
-    )
-
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model, cfg, _ = load_model_from_ckpt(args.ckpt, device)
+    model, cfg, _ = load_world_model(args.ckpt, device)
     gen = torch.Generator().manual_seed(args.seed)
     targets = [t.strip() for t in args.targets.split(",") if t.strip()]
 
@@ -109,7 +105,7 @@ def main() -> None:
     metrics.update({f"probe_r2/{n}": v for n, v in zip(names, trained["r2"].tolist(), strict=True)})
     if not args.no_baseline:
         torch.manual_seed(args.seed)
-        baseline = build_model(cfg, model.action_encoder.net[0].in_features, device).eval()
+        baseline = build_world_model(cfg, model.action_encoder.net[0].in_features, device).eval()
         metrics["baseline_probe_r2_mean"] = probe(baseline)["r2_mean"].item()
 
     # Surprise: real next frame vs. a frame from another held-out window, at the same position.

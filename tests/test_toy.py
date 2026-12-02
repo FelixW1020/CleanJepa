@@ -3,7 +3,6 @@
 import json
 import math
 import sys
-from pathlib import Path
 
 import pytest
 import torch
@@ -11,7 +10,6 @@ from helpers import _load_recipe, _train
 
 from cleanjepa.data import ToyTrajectoryDataset, generate_episodes, oracle_action, render, step
 
-RECIPES = str(Path(__file__).resolve().parents[1] / "recipes")
 TOY_MODEL_ARGS = ["--img-size", "16", "--patch-size", "4", "--frameskip", "1"]
 
 
@@ -133,7 +131,6 @@ def test_toy_hdf5_round_trips_through_the_trajectory_dataset(monkeypatch, tmp_pa
 def test_toy_pipeline_train_probe_plan(monkeypatch, tmp_path):
     pytest.importorskip("h5py")
     pytest.importorskip("hdf5plugin")
-    monkeypatch.syspath_prepend(RECIPES)
     data = _write_toy(monkeypatch, tmp_path)
     run = tmp_path / "run"
     _train(monkeypatch, _load_recipe("train_wm"), *TOY_MODEL_ARGS, "--data", str(data), "--epochs", "1", "--save-dir", str(run))

@@ -3,7 +3,6 @@
 import json
 import math
 import sys
-from pathlib import Path
 
 import pytest
 import torch
@@ -137,7 +136,6 @@ def test_probe_wm_end_to_end(monkeypatch, tmp_path, capsys):
     _write_square_h5(data)
     train_args = ["--data", str(data), "--frameskip", "1", "--epochs", "1", "--save-dir", str(tmp_path / "run")]
     _train(monkeypatch, _load_recipe("train_wm"), *train_args)
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "recipes"))
     out = tmp_path / "probe.json"
     argv = ["probe_wm.py", "--ckpt", str(tmp_path / "run" / "epoch_01.pt"), "--data", str(data), "--targets", "pos"]
     monkeypatch.setattr(sys, "argv", [*argv, "--batch-size", "16", "--out", str(out)])

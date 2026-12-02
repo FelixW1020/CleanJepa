@@ -5,6 +5,7 @@ import torch
 from helpers import TINY_MODEL, _load_recipe, _tiny_encoder, _train
 
 from cleanjepa import FrozenDINOv2Encoder, JEPAWorldModel, SIGReg, VideoViTEncoder, ViTEncoder
+from cleanjepa.checkpoint import load_world_model
 from cleanjepa.models.predictor import rep_relu
 
 
@@ -235,6 +236,6 @@ def test_projector_activation_and_legacy_checkpoints(monkeypatch, tmp_path):
     assert ckpt["args"]["projector_act"] == "gelu"
     del ckpt["args"]["projector_act"]  # Saved before the flag existed: those models used SiLU.
     torch.save(ckpt, path)
-    loaded, _, _ = _load_recipe("eval_wm").load_model_from_ckpt(str(path), torch.device("cpu"))
+    loaded, _, _ = load_world_model(str(path), torch.device("cpu"))
     assert isinstance(loaded.projector.net[2], torch.nn.SiLU)
 

@@ -63,6 +63,7 @@ from cleanjepa import (
     run_metadata,
 )
 from cleanjepa._utils import eval_mode
+from cleanjepa.checkpoint import CHECKPOINT_FORMAT, check_format
 from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset, split_episodes
 
 # Settings that may differ when resuming, because they do not change the experiment. The dataset file
@@ -387,6 +388,10 @@ def main() -> None:
     global_step = 0
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
+        try:
+            check_format(ckpt)
+        except ValueError as exc:
+            raise SystemExit(f"--resume: {exc}") from exc
         check_resume(ckpt, args, action_stats, len(loader), data_fingerprint)
         model.load_state_dict(ckpt["model"])
         if "optimizer" in ckpt:
@@ -543,6 +548,7 @@ def main() -> None:
             out = Path(args.save_dir)
             out.mkdir(parents=True, exist_ok=True)
             ckpt_payload = {
+                "format": CHECKPOINT_FORMAT,  # Read by cleanjepa.checkpoint.load_world_model.
                 "model": {k.replace("._orig_mod.", "."): v for k, v in model.state_dict().items()},
                 "optimizer": optimizer.state_dict(),
                 "scheduler": scheduler.state_dict(),

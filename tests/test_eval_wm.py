@@ -1,4 +1,4 @@
-"""recipes/eval_wm.py: checkpoint loading and the evaluation preflight."""
+"""cleanjepa.checkpoint (world-model checkpoint loading) and the recipes/eval_wm.py preflight."""
 
 import json
 import sys
@@ -7,25 +7,67 @@ import pytest
 import torch
 from helpers import _load_recipe, _NormalizedDataset, _placeholder_data, _train
 
+from cleanjepa.checkpoint import (
+    CHECKPOINT_FORMAT,
+    build_world_model,
+    check_format,
+    load_world_model,
+    resolve_config,
+)
+
+TINY_CFG = {
+    "embed_dim": 32, "enc_depth": 1, "enc_heads": 4, "history_size": 3, "rep": "cls", "head": "direct",
+    "pred_depth": 1, "pred_heads": 2, "reg": "sigreg",
+}  # fmt: skip
+
 
 @pytest.mark.parametrize("factorized", [False, True])
 def test_eval_restores_predictor_topology(monkeypatch, tmp_path, factorized):
     extra = ["--synthetic", "--rep", "patches", "--epochs", "1", "--save-dir", str(tmp_path)]
     _train(monkeypatch, _load_recipe("train_wm"), *extra, *(["--factorized"] if factorized else []))
 
-    eval_wm = _load_recipe("eval_wm")
     path = tmp_path / "epoch_01.pt"
-    model, _, stats = eval_wm.load_model_from_ckpt(str(path), torch.device("cpu"))
+    model, _, stats = load_world_model(str(path), torch.device("cpu"))
     assert model.predictor.factorized is factorized
     assert stats is None
 
-    # Checkpoints written before these fields existed must still load.
+    # Checkpoints written before these fields (and the format version) existed must still load.
     ckpt = torch.load(path, map_location="cpu")
-    del ckpt["action_stats"], ckpt["args"]["factorized"], ckpt["args_resolved"]
+    del ckpt["action_stats"], ckpt["args"]["factorized"], ckpt["args_resolved"], ckpt["format"]
     torch.save(ckpt, path)
-    model, _, stats = eval_wm.load_model_from_ckpt(str(path), torch.device("cpu"))
+    model, _, stats = load_world_model(str(path), torch.device("cpu"))
     assert model.predictor.factorized is False
     assert stats is None
+
+
+def test_checkpoint_format_versions():
+    check_format({"format": CHECKPOINT_FORMAT})
+    check_format({})  # Saved before the format version existed: read as v1.
+    with pytest.raises(ValueError, match="Unsupported checkpoint format 'cleanjepa.wm/v2'"):
+        check_format({"format": "cleanjepa.wm/v2"})
+
+
+def test_load_world_model_applies_legacy_defaults(tmp_path):
+    # An old --synthetic checkpoint: unresolved image sizes (224, 14) that trained at (56, 7), and
+    # no projector_act, factorized, or no_projector flags.
+    torch.manual_seed(0)
+    trained = build_world_model({**TINY_CFG, "img_size": 56, "patch_size": 7, "projector_act": "silu"}, 2)
+    args = {**TINY_CFG, "synthetic": True, "img_size": 224, "patch_size": 14}
+    path = tmp_path / "old.pt"
+    torch.save({"model": trained.state_dict(), "args": args}, path)
+
+    model, cfg, stats = load_world_model(str(path))
+    assert (cfg["img_size"], cfg["patch_size"]) == (56, 7) and stats is None
+    assert isinstance(model.projector.net[2], torch.nn.SiLU) and model.predictor.factorized is False
+    assert not model.training and model.action_encoder.net[0].in_features == 2
+    assert all(torch.equal(v, model.state_dict()[k]) for k, v in trained.state_dict().items())
+
+    # Resolved or non-synthetic configs keep their recorded sizes, even the old defaults; explicit
+    # sizes in an old synthetic run were used as given.
+    assert resolve_config({"args": args, "args_resolved": True}) == {**args, "img_size": 224, "patch_size": 14}
+    assert resolve_config({"args": {**args, "synthetic": False}})["img_size"] == 224
+    assert resolve_config({"args": {**args, "img_size": 28}})["img_size"] == 28
+    assert resolve_config({"args": {**TINY_CFG, "synthetic": True}})["patch_size"] == 7  # Missing = default.
 
 
 def test_eval_preflight_reports_no_benchmark_result(monkeypatch, tmp_path, capsys):

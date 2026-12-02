@@ -23,16 +23,9 @@ from pathlib import Path
 
 import torch
 
-from cleanjepa import (
-    CEMSolver,
-    FrozenDINOv2Encoder,
-    GradientPlanner,
-    JEPAWorldModel,
-    MPPISolver,
-    ViTEncoder,
-    file_fingerprint,
-    run_metadata,
-)
+from cleanjepa import file_fingerprint, run_metadata
+from cleanjepa.checkpoint import load_world_model
+from cleanjepa.planners import build_planner
 
 ENV_PRESETS: dict[str, dict] = {
     "tworoom": {"env_name": "swm/TwoRoom-v1", "horizon": 5, "action_block": 5, "eval_budget": 50, "goal_offset": 25},
@@ -40,76 +33,6 @@ ENV_PRESETS: dict[str, dict] = {
     "pusht": {"env_name": "swm/PushT-v1", "horizon": 5, "action_block": 5, "eval_budget": 50, "goal_offset": 25},
     "cube": {"env_name": "swm/OGBCube-v0", "horizon": 5, "action_block": 5, "eval_budget": 50, "goal_offset": 25},
 }
-
-
-def build_model(cfg: dict, action_dim: int, device: torch.device) -> JEPAWorldModel:
-    """Build an untrained model with the architecture that a train_wm.py config describes."""
-    img_size, patch_size = cfg.get("img_size", 224), cfg.get("patch_size", 14)
-    if cfg.get("encoder", "vit") == "dinov2":
-        encoder = FrozenDINOv2Encoder(model_name=cfg.get("dinov2_model", "dinov2_vits14"), img_size=img_size)
-    else:
-        encoder = ViTEncoder(
-            img_size=img_size,
-            patch_size=patch_size,
-            embed_dim=cfg["embed_dim"],
-            depth=cfg["enc_depth"],
-            heads=cfg["enc_heads"],
-        )
-    return JEPAWorldModel(
-        encoder=encoder,
-        action_dim=action_dim,
-        embed_dim=cfg["embed_dim"],
-        history_size=cfg["history_size"],
-        representation=cfg["rep"],
-        pool=cfg.get("pool", 2),
-        head_mode=cfg["head"],
-        relu_out=(cfg.get("reg") == "rdmreg"),
-        predictor_depth=cfg["pred_depth"],
-        predictor_heads=cfg["pred_heads"],
-        # Joint and factorized predictors share identical state_dict keys and shapes, so a mismatch
-        # here would load without error but run the wrong attention topology.
-        factorized_predictor=cfg.get("factorized", False),
-        use_projector=not cfg.get("no_projector", False),
-        # Checkpoints from before this flag used SiLU; activations have no parameters to detect it.
-        projector_act=cfg.get("projector_act", "silu"),
-    ).to(device)
-
-
-def load_model_from_ckpt(
-    ckpt_path: str, device: torch.device
-) -> tuple[JEPAWorldModel, dict, dict[str, torch.Tensor] | None]:
-    """Rebuild a trained model from a `recipes/train_wm.py` checkpoint.
-
-    Returns:
-        (model in eval mode, training args with resolved image sizes, action_stats). `action_stats`
-        holds the `mean` and `std` (A_raw,) used to normalize training actions, or None for synthetic
-        runs and older checkpoints.
-    """
-    payload = torch.load(ckpt_path, map_location=device)
-    cfg = dict(payload["args"])
-    img_size, patch_size = cfg.get("img_size", 224), cfg.get("patch_size", 14)
-    if cfg.get("synthetic") and not payload.get("args_resolved", False):
-        # Older synthetic runs replaced these two default values without recording it.
-        img_size = 56 if img_size == 224 else img_size
-        patch_size = 7 if patch_size == 14 else patch_size
-    cfg["img_size"], cfg["patch_size"] = img_size, patch_size
-
-    # Infer action_dim directly from saved action_encoder weights
-    action_dim = int(payload["model"]["action_encoder.net.0.weight"].shape[1])
-    model = build_model(cfg, action_dim, device)
-    model.load_state_dict(payload["model"])
-    model.eval()
-    return model, cfg, payload.get("action_stats")
-
-
-def build_planner(name: str, model: JEPAWorldModel, horizon: int, num_samples: int, n_steps: int):
-    if name == "cem":
-        return CEMSolver(model, horizon=horizon, num_samples=num_samples, topk=max(1, num_samples // 10), n_steps=n_steps)
-    if name == "mppi":
-        return MPPISolver(model, horizon=horizon, num_samples=num_samples, n_steps=n_steps)
-    if name == "grad":
-        return GradientPlanner(model, horizon=horizon, n_steps=n_steps)
-    raise ValueError(f"Unknown planner={name!r}")
 
 
 def check_compatible(cfg: dict, action_dim: int, raw_action_dim: int, action_block: int) -> None:
@@ -145,7 +68,7 @@ def main() -> None:
         raise SystemExit(f"Install the HDF5 extras (`pip install -e '.[wm]'`) to run eval_wm.py ({exc}).") from exc
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model, cfg, action_stats = load_model_from_ckpt(args.ckpt, device)
+    model, cfg, action_stats = load_world_model(args.ckpt, device)
     preset = ENV_PRESETS[args.env]
     planner = build_planner(args.planner, model, preset["horizon"], args.num_samples, args.n_steps)
 

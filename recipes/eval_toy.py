@@ -49,7 +49,9 @@ from collections.abc import Callable
 import torch
 
 from cleanjepa import gpu_normalize_pixels
+from cleanjepa.checkpoint import load_world_model
 from cleanjepa.data.toy import IMG_SIZE, STEP_SIZE, oracle_action, render, step
+from cleanjepa.planners import build_planner
 from cleanjepa.results import make_result, write_result
 
 Policy = Callable[[torch.Tensor], torch.Tensor]
@@ -199,14 +201,9 @@ def main() -> None:
     if args.ckpt is None:
         config["planner"] = None
     else:
-        from eval_wm import (  # recipes/ is on sys.path when run as a script
-            build_planner,
-            load_model_from_ckpt,
-        )
-
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         torch.manual_seed(args.seed)
-        model, cfg, action_stats = load_model_from_ckpt(args.ckpt, device)
+        model, cfg, action_stats = load_world_model(args.ckpt, device)
         action_dim = model.action_encoder.net[0].in_features
         if cfg.get("synthetic") or action_stats is None:
             raise SystemExit("The checkpoint has no action_stats; train it on toy HDF5 data (recipes/toy_data.py).")

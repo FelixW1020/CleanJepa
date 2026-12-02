@@ -19,6 +19,8 @@ from helpers import (
     _write_square_h5,
 )
 
+from cleanjepa.checkpoint import CHECKPOINT_FORMAT, load_world_model
+
 
 def test_train_resume_compiled_and_save_action_stats(monkeypatch, tmp_path):
     train_wm = _load_recipe("train_wm")
@@ -31,11 +33,17 @@ def test_train_resume_compiled_and_save_action_stats(monkeypatch, tmp_path):
     _train(monkeypatch, train_wm, *common, "--epochs", "2", "--resume", str(first))
 
     ckpt = torch.load(tmp_path / "epoch_02.pt", map_location="cpu")
-    assert ckpt["epoch"] == 2
+    assert ckpt["epoch"] == 2 and ckpt["format"] == CHECKPOINT_FORMAT
     assert not any("_orig_mod" in key for key in ckpt["model"])
-    _, _, stats = _load_recipe("eval_wm").load_model_from_ckpt(str(first), torch.device("cpu"))
+    _, _, stats = load_world_model(str(first), torch.device("cpu"))
     assert torch.equal(stats["mean"], _NormalizedDataset.act_mean)
     assert torch.equal(stats["std"], _NormalizedDataset.act_std)
+
+    # A checkpoint from a newer, unknown format is refused rather than misread.
+    ckpt["format"] = "cleanjepa.wm/v999"
+    torch.save(ckpt, tmp_path / "future.pt")
+    with pytest.raises(SystemExit, match="Unsupported checkpoint format 'cleanjepa.wm/v999'"):
+        _train(monkeypatch, train_wm, *common, "--epochs", "3", "--resume", str(tmp_path / "future.pt"))
 
 
 @pytest.mark.parametrize("num_workers", ["0", "1"])
@@ -113,7 +121,7 @@ def test_synthetic_keeps_explicit_sizes_and_data_sources_are_exclusive(monkeypat
 def test_train_without_projector_or_regularizer_restores_in_eval(monkeypatch, tmp_path):
     args = ["--synthetic", "--rep", "patches", "--no-projector", "--reg", "none", "--epochs", "1"]
     _train(monkeypatch, _load_recipe("train_wm"), *args, "--save-dir", str(tmp_path))
-    model, _, _ = _load_recipe("eval_wm").load_model_from_ckpt(str(tmp_path / "epoch_01.pt"), torch.device("cpu"))
+    model, _, _ = load_world_model(str(tmp_path / "epoch_01.pt"), torch.device("cpu"))
     assert isinstance(model.projector, torch.nn.Identity)
 
 
