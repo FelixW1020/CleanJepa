@@ -1,6 +1,73 @@
 # AGENTS.md — CleanJepa
 
-Engineering, style, and release conventions for **CleanJepa** (`/Users/0xhacker/Desktop/research/CleanJepa`).
+Mission, scope, and engineering conventions for **CleanJepa**. Read §0 before proposing new work:
+it decides what belongs in this repository.
+
+## 0. Mission, Scope & Roadmap
+
+**CleanJepa is the nanoGPT of JEPAs**: a small, readable, hackable base library that tracks the
+mainstream JEPA paradigm and reproduces a published paper baseline end to end.
+
+### The three pillars
+
+1. **Lightweight package**: `pip install cleanjepa` pulls in only `torch`. Each module reads in
+   minutes; a whole recipe reads top to bottom in one sitting. Prefer deleting code to adding options.
+2. **Reusable building blocks**: encoders, predictors, regularizers, planners, and evaluation tools
+   are importable on their own with documented tensor shapes and stable signatures. Recipes compose
+   them; nothing in `cleanjepa/` depends on a recipe.
+3. **Readable performance**: make the common path fast with optimizations a researcher can read and
+   undo (see "Performance policy").
+
+### Mainstream paradigm we track
+
+- **Action-conditioned latent world models**: LeWM-style end-to-end JEPA with SIGReg, plus the
+  closely related variants (residual/token predictors, DINO-WM-style frozen features, LpWM/RDMReg).
+- **Representation JEPAs**: I-JEPA and V-JEPA as reference recipes.
+- Add a new method only when it is mainstream (a recognized paper with official code) and fits
+  the shared building blocks. Every method documents its differences from the official code.
+
+### Reference benchmark (the north star)
+
+- **Reproduce LeWM on PushT**: train with `recipes/train_wm.py` on the official
+  `quentinll/lewm-pusht` data at the paper's configuration, evaluate closed-loop planning success
+  with the official protocol (stable-worldmodel), report at least 3 seeds as mean ± 95% CI next to
+  the paper's number.
+- Until that row exists, the README must say the baseline is **not yet reproduced**. Other
+  benchmarks come after this one, on the same harness.
+
+### Performance policy
+
+- **In scope**: PyTorch-native optimizations: SDPA/flash attention, `torch.compile`, AMP
+  (bf16/fp16), fused optimizers, CUDA-graph-friendly shapes, vectorized or fused math in hot paths
+  (e.g. the SIGReg/RDMReg statistics), avoiding redundant work (e.g. per-frame AdaLN), and GPU-side
+  data preprocessing.
+- **Custom kernels** (e.g. a small Triton kernel) only when all hold: one self-contained file, an
+  automatic pure-PyTorch fallback, a numerical-equivalence test, and a measured speedup with
+  `recipes/bench_speed.py` reported in the PR.
+- **Out of scope**: serving/inference-engine infrastructure in the style of vLLM or SGLang (paged
+  caches, request schedulers, custom runtimes), C++/CUDA extensions that need a build step, and
+  kernel collections that the training recipes do not use.
+
+### Non-goals
+
+- Training frameworks or config systems (Hydra, Lightning, trainer classes).
+- Environment suites, games, or benchmark leaderboards. Exploratory work of that kind lives on its
+  own branch (e.g. `feat/slingshot-courier`) and joins `main` only if it serves the reference
+  benchmark or the pillars above.
+- Breadth before depth: no new method until the reference benchmark is reproduced, unless it is
+  needed for that reproduction.
+
+### Roadmap
+
+| Milestone | Goal | Done when |
+|---|---|---|
+| M1 Foundations | Core modules, recipes, provenance, held-out validation, probes, DDP, CI on min/latest versions | Done |
+| M2 Reference reproduction | LeWM on PushT, end to end | Closed-loop success, ≥3 seeds, mean ± 95% CI vs. the paper, exact commands in the README |
+| M3 Readable performance | Faster training and planning on one GPU | `bench_speed.py` tables before/after each optimization, with equivalence tests |
+| M4 Breadth on the same harness | DINO-WM-style, LpWM, token predictors; I-JEPA/V-JEPA probes | Each with its own documented, reproduced row |
+
+Work that does not advance the current milestone or a pillar needs an explicit decision from the
+maintainer before it starts.
 
 ## 1. Design Philosophy
 
@@ -10,7 +77,7 @@ Engineering, style, and release conventions for **CleanJepa** (`/Users/0xhacker/
   - Every recipe in `recipes/` must have an explicit PyTorch training loop (`loss.backward()`, `optimizer.step()`) so researchers can inspect and hack any line directly.
 - **Reproducibility & honesty**:
   - Never fabricate benchmark numbers or commit placeholder/mock results.
-  - Every published benchmark row must state dataset, epochs, seed, and evaluation protocol.
+  - Every published benchmark row must state dataset, epochs, seeds, evaluation protocol, and the commit; use the `cleanjepa.result/v1` format and `recipes/summarize_results.py`.
 
 ## 2. Code Style & Standards
 
@@ -38,7 +105,8 @@ Engineering, style, and release conventions for **CleanJepa** (`/Users/0xhacker/
 
 ## 5. Testing & Verification
 
-- Every new model, regularizer, planner, or recipe must include a fast CPU smoke test in `tests/`.
+- Every new model, regularizer, planner, or recipe must include a fast CPU test in `tests/` (one file per area, shared helpers in `tests/helpers.py`). Prefer known-answer tests (closed forms, exact dynamics) over shape checks.
+- GPU-only paths (CUDA AMP, `torch.compile`, multi-GPU) need a short GPU smoke run before release; CI is CPU-only.
 - Before committing any meaningful change, run:
   - `pytest` (or unit tests + recipe `--synthetic` smoke test)
   - `ruff check .` (when installed)
