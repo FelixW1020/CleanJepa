@@ -37,15 +37,16 @@
 | **LpWM** *(Sparse WM)* | CLS (non-negative RepReLU) | Causal AdaLN (`direct`) | `RDMReg` | `recipes/train_wm.py --rep cls --reg rdmreg` |
 | **Token-JEPA** | Patch tokens (`N` tokens/frame) | Block-Causal (`residual` / `direct`) | `SIGReg (framemean / per_position)` | `recipes/train_wm.py --rep patches --head residual --reg sigreg` |
 | **DINO-WM-style** | Frozen DINOv2 patches | Block-Causal (`direct`) | Raw frozen features as targets (no regularizer needed) | `recipes/train_wm.py --encoder dinov2 --rep patches --pool 1 --no-projector --embed-dim 384 --reg none` |
-| **I-JEPA-style** *(demo)* | Masked 2D patches | Masked ViT predictor | Linear `EMAEncoder` | `recipes/train_ijepa.py` |
-| **V-JEPA-style** *(demo)* | 3D spatiotemporal tubelets | 3D block-masked predictor | Linear `EMAEncoder` | `recipes/train_vjepa.py` |
+| **I-JEPA** | Multi-block masked 2D patches (no CLS) | Masked ViT predictor | Linear `EMAEncoder` | `recipes/train_ijepa.py` |
+| **V-JEPA** | 3D tubelets, two multi-block mask groups | Masked ViT predictor | Linear `EMAEncoder` | `recipes/train_vjepa.py` |
 
 These are implementations, not benchmark reproductions: no task success rates have been published yet. Known differences from the papers and official code:
 
-- **LeWM**: the projectors use SiLU (official: GELU), and training defaults to 10 epochs with a per-step LR schedule (official: 100 epochs, scheduler interval set to `epoch`).
+- **LeWM**: training defaults to 10 epochs with a per-step LR schedule (official: 100 epochs, scheduler interval set to `epoch`); pass `--epochs 100` for the official length. Checkpoints saved before the GELU projector default load with their original SiLU.
 - **LpWM**: uses the published sliced 2-Wasserstein loss, rectified Laplace target, and RepReLU. The projectors have two linear layers (paper: three-layer projectors). The default weight of 0.5 comes from the official README command.
 - **DINO-WM-style**: predicts raw, unpooled DINOv2 patches, but conditions on actions through AdaLN, has no proprioception, and uses a BatchNorm MLP prediction head.
-- **I-JEPA-style / V-JEPA-style**: teaching demos with simplified masks. Both train on random noise by default, so their loss says nothing about representation quality. See each recipe's docstring.
+- **I-JEPA / V-JEPA**: masks, losses, EMA, and LR/weight-decay schedules follow the official configs, but the default models and images are far smaller, masks of different sizes are trimmed by a random subset (official: the first indices), and I-JEPA predicts its four target blocks in one pass. Without `--data` both train on synthetic moving squares, which only demonstrates the loop.
+- **MPPI**: the information-theoretic control term is optional (`control_cost`, default 0).
 
 ---
 
@@ -95,9 +96,9 @@ python recipes/train_wm.py --data /path/to/tworoom_c1.h5 --rep patches --head re
 python recipes/train_wm.py --data /path/to/pusht_c1.h5 --encoder dinov2 --rep patches --pool 1 --head direct --no-projector --embed-dim 384 --reg none
 ```
 
-### 3. Run the I-JEPA-style & V-JEPA-style demos
+### 3. Train I-JEPA & V-JEPA
 
-Both run on random noise by default and only show the training loop. Pass `--data` to `train_vjepa.py` to use real trajectories.
+Without `--data` both train on synthetic moving squares, which only shows the training loop. Pass an HDF5 file with a `pixels` column to train on real frames or clips.
 
 ```bash
 python recipes/train_ijepa.py
@@ -233,8 +234,8 @@ CleanJepa/
 │   ├── summarize_results.py # Mean ± 95% CI tables across seeds
 │   ├── eval_wm.py           # Planning evaluation preflight (no env rollouts yet)
 │   ├── demo_manifold.py     # One-command latent manifold & rollout visual demo
-│   ├── train_ijepa.py       # Minimal I-JEPA training script (2D block masking)
-│   └── train_vjepa.py       # Minimal V-JEPA training script
+│   ├── train_ijepa.py       # I-JEPA with official multi-block masking and schedules
+│   └── train_vjepa.py       # V-JEPA with official mask groups, L1 loss, and schedules
 └── tests/
     └── test_cleanjepa.py    # Fast CPU unit tests for all modules
 ```
