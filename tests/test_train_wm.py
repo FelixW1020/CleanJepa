@@ -1,0 +1,185 @@
+"""recipes/train_wm.py: resume, protocol checks, validation, provenance."""
+
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+from helpers import (
+    TINY_TRAIN_ARGS,
+    _FakeCompiled,
+    _load_recipe,
+    _NormalizedDataset,
+    _placeholder_data,
+    _train,
+    _write_square_h5,
+)
+
+
+def test_train_resume_compiled_and_save_action_stats(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
+    monkeypatch.setattr(train_wm, "maybe_compile", lambda module, mode: _FakeCompiled(module))
+    common = ["--data", _placeholder_data(tmp_path), "--compile", "default", "--save-dir", str(tmp_path)]
+
+    _train(monkeypatch, train_wm, *common, "--epochs", "2")
+    first = tmp_path / "epoch_01.pt"
+    _train(monkeypatch, train_wm, *common, "--epochs", "2", "--resume", str(first))
+
+    ckpt = torch.load(tmp_path / "epoch_02.pt", map_location="cpu")
+    assert ckpt["epoch"] == 2
+    assert not any("_orig_mod" in key for key in ckpt["model"])
+    _, _, stats = _load_recipe("eval_wm").load_model_from_ckpt(str(first), torch.device("cpu"))
+    assert torch.equal(stats["mean"], _NormalizedDataset.act_mean)
+    assert torch.equal(stats["std"], _NormalizedDataset.act_std)
+
+
+@pytest.mark.parametrize("num_workers", ["0", "1"])
+def test_resume_matches_uninterrupted_run(monkeypatch, tmp_path, num_workers):
+    train_wm = _load_recipe("train_wm")
+    monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
+    common = ["--data", _placeholder_data(tmp_path), "--epochs", "3", "--num-workers", num_workers]
+    _train(monkeypatch, train_wm, *common, "--save-dir", str(tmp_path / "full"))
+    # Resume at epoch 3: by then persistent workers have already been reused in the full run.
+    resume = ["--resume", str(tmp_path / "full" / "epoch_02.pt"), "--save-dir", str(tmp_path / "resumed")]
+    _train(monkeypatch, train_wm, *common, *resume)
+
+    full, resumed = (torch.load(tmp_path / d / "epoch_03.pt", map_location="cpu")["model"] for d in ("full", "resumed"))
+    assert all(torch.equal(full[k], resumed[k]) for k in full)
+
+
+@pytest.mark.parametrize(
+    "changed", [["--factorized"], ["--lr", "0.01"], ["--epochs", "3"], ["--seed", "1"], ["--sigreg-quadrature", "hermite"]]
+)
+def test_resume_rejects_changed_experiment(monkeypatch, tmp_path, changed):
+    train_wm = _load_recipe("train_wm")
+    args = ["--synthetic", "--rep", "patches", "--epochs", "2"]
+    _train(monkeypatch, train_wm, *args, "--save-dir", str(tmp_path))
+    key = changed[0].removeprefix("--").replace("-", "_")
+    with pytest.raises(SystemExit, match=f"mismatch.*{key}"):
+        _train(monkeypatch, train_wm, *args, *changed, "--resume", str(tmp_path / "epoch_01.pt"))
+
+
+def test_resume_treats_old_sigreg_checkpoints_as_hermite(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    args = ["--synthetic", "--epochs", "2", "--sigreg-quadrature", "hermite"]
+    _train(monkeypatch, train_wm, *args, "--save-dir", str(tmp_path / "old"))
+    path = tmp_path / "old" / "epoch_01.pt"
+    ckpt = torch.load(path, map_location="cpu")
+    del ckpt["args"]["sigreg_quadrature"]
+    torch.save(ckpt, path)
+    with pytest.raises(SystemExit, match="sigreg_quadrature"):
+        _train(monkeypatch, train_wm, *args[:-2], "--resume", str(path))
+    _train(monkeypatch, train_wm, *args, "--resume", str(path), "--save-dir", str(tmp_path / "new"))
+    assert (tmp_path / "new" / "epoch_02.pt").exists()
+
+
+def test_save_dir_keeps_runs_separate(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    args = ["--synthetic", "--epochs", "2", "--save-dir", str(tmp_path)]
+    _train(monkeypatch, train_wm, *args)
+    metrics = tmp_path / "metrics.jsonl"
+    first = [json.loads(line) for line in metrics.read_text().splitlines()]
+    with pytest.raises(SystemExit, match="another run"):
+        _train(monkeypatch, train_wm, *args)
+    _train(monkeypatch, train_wm, *args, "--resume", str(tmp_path / "epoch_01.pt"))
+    resumed = [json.loads(line) for line in metrics.read_text().splitlines()]
+    assert [(row["epoch"], row["step"]) for row in resumed] == [(row["epoch"], row["step"]) for row in first]
+    # The logged LR is the one the step used, so the final step's LR is not yet 0.
+    assert all(row["lr"] > 0 for row in resumed if "lr" in row)
+    assert any("train_rollout_mse_mean" in row for row in resumed)
+
+
+def test_synthetic_keeps_explicit_sizes_and_data_sources_are_exclusive(monkeypatch):
+    train_wm = _load_recipe("train_wm")
+
+    def parse(*argv):
+        monkeypatch.setattr(sys, "argv", ["train_wm.py", *argv])
+        args = train_wm.parse_args()
+        return args.img_size, args.patch_size
+
+    assert parse("--synthetic") == (56, 7)
+    assert parse("--synthetic", "--img-size", "224", "--patch-size", "14") == (224, 14)
+    assert parse("--data", "x.h5") == (224, 14)
+    for argv in (["--synthetic", "--data", "x.h5"], []):
+        with pytest.raises(SystemExit):
+            parse(*argv)
+
+
+def test_train_without_projector_or_regularizer_restores_in_eval(monkeypatch, tmp_path):
+    args = ["--synthetic", "--rep", "patches", "--no-projector", "--reg", "none", "--epochs", "1"]
+    _train(monkeypatch, _load_recipe("train_wm"), *args, "--save-dir", str(tmp_path))
+    model, _, _ = _load_recipe("eval_wm").load_model_from_ckpt(str(tmp_path / "epoch_01.pt"), torch.device("cpu"))
+    assert isinstance(model.projector, torch.nn.Identity)
+
+
+def test_checkpoints_record_provenance_and_reject_changed_data(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
+    data = tmp_path / "data.h5"
+    data.write_bytes(b"version one")
+    args = ["--data", str(data), "--epochs", "2", "--save-dir", str(tmp_path / "run")]
+    _train(monkeypatch, train_wm, *args)
+    ckpt = torch.load(tmp_path / "run" / "epoch_01.pt", map_location="cpu")
+    assert ckpt["data_fingerprint"]["size"] == len(b"version one")
+    assert ckpt["provenance"]["torch"] == torch.__version__
+    runs = [json.loads(line) for line in (tmp_path / "run" / "runs.jsonl").read_text().splitlines()]
+    assert len(runs) == 1 and runs[0]["start_step"] == 0 and "git_commit" in runs[0]
+
+    data.write_bytes(b"version two")
+    with pytest.raises(SystemExit, match="dataset file changed"):
+        _train(monkeypatch, train_wm, *args, "--resume", str(tmp_path / "run" / "epoch_01.pt"))
+
+
+def test_train_wm_holds_out_episodes_and_logs_validation(monkeypatch, tmp_path):
+    pytest.importorskip("h5py")
+    pytest.importorskip("hdf5plugin")
+    data = tmp_path / "square.h5"
+    _write_square_h5(data)
+    train_wm = _load_recipe("train_wm")
+    args = ["--data", str(data), "--frameskip", "1", "--epochs", "1", "--val-fraction", "0.25", "--save-dir", str(tmp_path / "run")]
+    _train(monkeypatch, train_wm, *args)
+    rows = [json.loads(line) for line in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
+    val = [r for r in rows if "val_pred_loss" in r]
+    assert len(val) == 1 and math.isfinite(val[0]["val_pred_loss"]) and "val_rollout_mse_mean" in val[0]
+    ckpt = torch.load(tmp_path / "run" / "epoch_01.pt", map_location="cpu")
+    # 9 of 12 episodes train: 9 * (30 - 3) windows, batch 8, drop_last.
+    assert ckpt["steps_per_epoch"] == 9 * 27 // 8
+
+    # A checkpoint saved before validation existed resumes only with --val-fraction 0.
+    ckpt["args"].pop("val_fraction")
+    torch.save(ckpt, tmp_path / "old.pt")
+    resume = ["--data", str(data), "--frameskip", "1", "--epochs", "2", "--resume", str(tmp_path / "old.pt")]
+    with pytest.raises(SystemExit, match="val_fraction"):
+        _train(monkeypatch, train_wm, *resume)
+
+
+def test_dino_wm_command_keeps_raw_patches(monkeypatch):
+    # Read the command from the README, so the documented flags cannot drift from this check.
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    command = next(x for x in readme.splitlines() if x.startswith("python recipes/train_wm.py") and "dinov2" in x)
+    monkeypatch.setattr(sys, "argv", command.split()[1:])
+    args = _load_recipe("train_wm").parse_args()
+    assert (args.pool, args.no_projector, args.reg, args.embed_dim) == (1, True, "none", 384)
+
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses torchrun with the gloo backend")
+def test_train_wm_ddp_two_cpu_ranks(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root), "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"}
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc_per_node=2",
+           str(root / "recipes" / "train_wm.py"), "--synthetic", *TINY_TRAIN_ARGS, "--batch-size", "16",
+           "--epochs", "2", "--save-dir", str(tmp_path)]  # fmt: skip
+    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert "parameters identical on all 2 ranks" in result.stdout
+    ckpt = torch.load(tmp_path / "epoch_02.pt", map_location="cpu")
+    assert ckpt["provenance"]["world_size"] == 2
+    assert ckpt["steps_per_epoch"] == 256 // 16  # Each rank takes 8 samples per step from its half.
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert len({(r["epoch"], r["step"], tuple(sorted(r))) for r in rows}) == len(rows)  # Only rank 0 logs.

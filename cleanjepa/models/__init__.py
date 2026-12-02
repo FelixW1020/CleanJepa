@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from cleanjepa.models.dinov2 import FrozenDINOv2Encoder
 from cleanjepa.models.jepa import JEPAWorldModel
 from cleanjepa.models.predictor import ActionEmbedder, ARPredictor, MLPProjector, TokenPredictor

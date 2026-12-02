@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from cleanjepa.data.trajectory import (
     HDF5TrajectoryDataset,
     SyntheticTrajectoryDataset,

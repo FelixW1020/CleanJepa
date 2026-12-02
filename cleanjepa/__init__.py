@@ -1,5 +1,7 @@
 """CleanJepa: minimal, composable PyTorch implementations of JEPA and latent world models."""
 
+from __future__ import annotations
+
 from cleanjepa.accel import (
     all_gather_with_grad,
     cleanup_distributed,

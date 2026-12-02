@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from cleanjepa.regularizers.ema import EMAEncoder
 from cleanjepa.regularizers.rdmreg import RDMReg
 from cleanjepa.regularizers.sigreg import SIGReg
