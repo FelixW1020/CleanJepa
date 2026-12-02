@@ -33,6 +33,22 @@ def test_rdmreg_vicreg_and_ema():
     assert torch.allclose(ema.target.cls_token, before + 0.1, atol=1e-5)
 
 
+@pytest.mark.parametrize("correction", [1, 0])
+def test_vicreg_matches_hand_computation(correction):
+    # Columns [0, 0, 2, 2] and [-3, -1, 1, 3]: centered sums of squares 4 and 20, cross product 8.
+    x = torch.tensor([[0.0, -3.0], [0.0, -1.0], [2.0, 1.0], [2.0, 3.0]])
+    var = [4 / (4 - correction), 20 / (4 - correction)]  # Official code: unbiased, divide by B - 1 = 3.
+    std_loss = sum(3.0 - math.sqrt(v + 1e-4) for v in var) / 2
+    cov_loss = 2 * (8 / 3) ** 2 / 2  # Both off-diagonal entries 8 / (B - 1), squared, summed, / D.
+    reg = VICReg(std_weight=2.0, cov_weight=0.5, target_std=3.0, std_correction=correction)
+    loss, stats = reg(x)
+    assert stats["vicreg_std"].item() == pytest.approx(std_loss, rel=1e-5)
+    assert stats["vicreg_cov"].item() == pytest.approx(cov_loss, rel=1e-5)
+    assert loss.item() == pytest.approx(2.0 * std_loss + 0.5 * cov_loss, rel=1e-5)
+    # A single sample has no unbiased variance: it falls back to dividing by B, like the covariance.
+    assert torch.isfinite(reg(x[:1])[0])
+
+
 @pytest.mark.parametrize("make_reg", [lambda: SIGReg(num_proj=8), lambda: RDMReg(num_proj=8), VICReg])
 @pytest.mark.parametrize("shape", [(8, 16), (8, 2, 16), (8, 2, 4, 16)])
 def test_regularizers_stay_fp32_under_autocast(make_reg, shape):

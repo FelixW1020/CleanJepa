@@ -81,11 +81,12 @@ RESUME_FREE_ARGS = {
 # Values that checkpoints saved before these flags existed were trained with.
 LEGACY_ARGS = {
     "factorized": False, "no_projector": False, "sigreg_quadrature": "hermite", "val_fraction": 0.0, "val_split_seed": 0,
-    "projector_act": "silu",
+    "projector_act": "silu", "vicreg_std_correction": 0,
 }  # fmt: skip
 # Settings that only matter for one regularizer.
 REG_ARGS = {
     "sigreg_token_mode": "sigreg", "sigreg_quadrature": "sigreg", "rdm_p": "rdmreg", "rdm_mu": "rdmreg",
+    "vicreg_std_correction": "vicreg",
 }  # fmt: skip
 DEFAULT_REG_WEIGHT = {"sigreg": 0.09, "rdmreg": 0.5, "vicreg": 0.09, "none": 0.0}
 
@@ -124,6 +125,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sigreg-quadrature", choices=["trapezoid", "hermite"], default="trapezoid")
     p.add_argument("--rdm-p", type=float, default=1.0, help="RDMReg target shape: 1 = rectified Laplace (LpWM), 2 = Gaussian.")
     p.add_argument("--rdm-mu", type=float, default=0.0, help="RDMReg target mean before rectification.")
+    p.add_argument("--vicreg-std-correction", type=int, choices=[0, 1], default=1, help="VICReg std: 1 = unbiased (official), 0 = biased.")
     # Optimization & runtime
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=128)
@@ -328,7 +330,7 @@ def main() -> None:
     elif args.reg == "rdmreg":
         reg_fn = RDMReg(p=args.rdm_p, mu=args.rdm_mu).to(device)
     elif args.reg == "vicreg":
-        reg_fn = VICReg().to(device)
+        reg_fn = VICReg(std_correction=args.vicreg_std_correction).to(device)
     else:
         reg_fn = None
         if main_rank and not (args.encoder == "dinov2" and args.no_projector):

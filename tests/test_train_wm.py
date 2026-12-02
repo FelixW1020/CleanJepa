@@ -19,6 +19,7 @@ from helpers import (
     _write_square_h5,
 )
 
+from cleanjepa import VICReg
 from cleanjepa.checkpoint import CHECKPOINT_FORMAT, load_world_model
 from cleanjepa.data import ToyTrajectoryDataset, render
 
@@ -91,6 +92,24 @@ def test_resume_treats_old_sigreg_checkpoints_as_hermite(monkeypatch, tmp_path):
     torch.save(ckpt, path)
     with pytest.raises(SystemExit, match="predates the toy world"):
         _train(monkeypatch, train_wm, *args, "--resume", str(path), "--save-dir", str(tmp_path / "newer"))
+
+
+def test_resume_treats_old_vicreg_checkpoints_as_biased(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    made = []
+    monkeypatch.setattr(train_wm, "VICReg", lambda **kw: made.append(kw) or VICReg(**kw))
+    args = ["--synthetic", "--epochs", "2", "--reg", "vicreg"]
+    _train(monkeypatch, train_wm, *args, "--save-dir", str(tmp_path / "old"))
+    assert made == [{"std_correction": 1}]  # The official unbiased variance by default.
+    path = tmp_path / "old" / "epoch_01.pt"
+    ckpt = torch.load(path, map_location="cpu")
+    assert ckpt["args"]["vicreg_std_correction"] == 1
+    del ckpt["args"]["vicreg_std_correction"]  # Saved before the flag existed: biased variance.
+    torch.save(ckpt, path)
+    with pytest.raises(SystemExit, match="vicreg_std_correction=0"):
+        _train(monkeypatch, train_wm, *args, "--resume", str(path))
+    _train(monkeypatch, train_wm, *args, "--vicreg-std-correction", "0", "--resume", str(path), "--save-dir", str(tmp_path / "new"))
+    assert made[-1] == {"std_correction": 0} and (tmp_path / "new" / "epoch_02.pt").exists()
 
 
 def test_synthetic_trains_on_the_toy_world(monkeypatch, tmp_path):
