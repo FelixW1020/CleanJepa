@@ -35,10 +35,10 @@ Full pipeline (minutes on one GPU; small models suit 16x16 frames):
   python recipes/toy_data.py --out data/toy/toy.h5 --episodes 2000 --seed 0
   python recipes/train_wm.py --data data/toy/toy.h5 --frameskip 1 --history-size 3 \
       --img-size 16 --patch-size 4 --embed-dim 64 --enc-depth 4 --enc-heads 4 \
-      --pred-depth 2 --pred-heads 4 --batch-size 128 --lr 3e-4 --epochs 10 --save-dir runs/toy
-  python recipes/probe_wm.py --ckpt runs/toy/epoch_10.pt --data data/toy/toy.h5 --targets pos \
+      --pred-depth 2 --pred-heads 4 --batch-size 128 --lr 3e-4 --epochs 30 --save-dir runs/toy
+  python recipes/probe_wm.py --ckpt runs/toy/epoch_30.pt --data data/toy/toy.h5 --targets pos \
       --out runs/toy/probe.json
-  python recipes/eval_toy.py --ckpt runs/toy/epoch_10.pt --planner cem --out runs/toy/plan.json
+  python recipes/eval_toy.py --ckpt runs/toy/epoch_30.pt --planner cem --out runs/toy/plan.json
 """
 
 from __future__ import annotations
