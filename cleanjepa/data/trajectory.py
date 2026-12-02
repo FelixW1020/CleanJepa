@@ -134,10 +134,14 @@ class HDF5TrajectoryDataset(Dataset):
         return len(self.indices)
 
     def __getitem__(self, i: int) -> dict[str, torch.Tensor]:
+        """Window i -> pixels (T, C, H, W) (uint8 or normalized float) and actions (T, frameskip * A)."""
         f = self._open()
         start = int(self.indices[i])
-        frame_ids = [start + t * self.frameskip for t in range(self.num_steps)]
-        px = torch.stack([torch.from_numpy(f["pixels"][k]) for k in frame_ids], dim=0)
+        T, fs = self.num_steps, self.frameskip
+        # One strided read for the frames and one slice for the actions. Pixels are stored in compressed
+        # chunks of many frames that do not fit the default 1 MB HDF5 chunk cache, so a separate read
+        # per frame decompressed the same chunk again for every frame of the window.
+        px = torch.from_numpy(f["pixels"][start : start + (T - 1) * fs + 1 : fs])  # (T, H, W, C)
         px = px.permute(0, 3, 1, 2)  # (T, C, H, W)
         if not self.return_uint8:
             px = px.float() / 255.0
@@ -147,10 +151,8 @@ class HDF5TrajectoryDataset(Dataset):
                 )
             px = (px - self.mean) / self.std
 
-        act_blocks = []
-        for t in range(self.num_steps):
-            a = torch.from_numpy(f["action"][start + t * self.frameskip : start + (t + 1) * self.frameskip]).float()
-            # Normalize first (as LeWM does), so a missing action becomes the mean action.
-            a = torch.nan_to_num((a - self.act_mean) / self.act_std, nan=0.0)
-            act_blocks.append(a.reshape(-1))
-        return {"pixels": px, "action": torch.stack(act_blocks, dim=0)}
+        act = torch.from_numpy(f["action"][start : start + T * fs]).float()  # (T * frameskip, A)
+        # Normalize first (as LeWM does), so a missing action becomes the mean action.
+        act = torch.nan_to_num((act - self.act_mean) / self.act_std, nan=0.0)
+        # Row-major reshape: step t holds the frameskip raw actions start + t * fs .. start + (t + 1) * fs - 1.
+        return {"pixels": px, "action": act.reshape(T, fs * act.size(-1))}
