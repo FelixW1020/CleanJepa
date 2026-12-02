@@ -32,6 +32,7 @@ class JEPAWorldModel(nn.Module):
         use_projector: Project encoder features before prediction. Set to False to predict raw
             encoder features (DINO-WM): with a frozen encoder the targets are then fixed and cannot
             collapse, whereas a trainable projector still can. Requires embed_dim == encoder.embed_dim.
+        projector_act: Hidden activation of the projector and direct head MLPs ("gelu" as in LeWM).
     """
 
     def __init__(
@@ -52,6 +53,7 @@ class JEPAWorldModel(nn.Module):
         dropout: float = 0.1,
         factorized_predictor: bool = False,
         use_projector: bool = True,
+        projector_act: str = "gelu",
     ):
         super().__init__()
         if representation not in ("cls", "patches"):
@@ -77,7 +79,7 @@ class JEPAWorldModel(nn.Module):
         self.embed_dim = embed_dim
 
         self.projector: nn.Module = (
-            MLPProjector(encoder.embed_dim, embed_dim, projector_hidden_dim, relu_out=relu_out)
+            MLPProjector(encoder.embed_dim, embed_dim, projector_hidden_dim, relu_out=relu_out, act=projector_act)
             if use_projector
             else nn.Identity()
         )
@@ -108,7 +110,9 @@ class JEPAWorldModel(nn.Module):
             )
 
         if head_mode == "direct":
-            self.pred_head: nn.Module = MLPProjector(embed_dim, embed_dim, projector_hidden_dim, relu_out=relu_out)
+            self.pred_head: nn.Module = MLPProjector(
+                embed_dim, embed_dim, projector_hidden_dim, relu_out=relu_out, act=projector_act
+            )
         else:
             head = nn.Linear(embed_dim, embed_dim)
             nn.init.zeros_(head.weight)

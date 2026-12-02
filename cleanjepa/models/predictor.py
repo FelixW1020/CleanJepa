@@ -19,14 +19,22 @@ def rep_relu(x: torch.Tensor) -> torch.Tensor:
 
 
 class MLPProjector(nn.Module):
-    """Two-layer MLP projector with BatchNorm1d (prevents LayerNorm from blocking SIGReg)."""
+    """Two-layer MLP projector with BatchNorm1d (prevents LayerNorm from blocking SIGReg).
 
-    def __init__(self, input_dim: int, output_dim: int, hidden_dim: int = 2048, relu_out: bool = False):
+    Args:
+        act: Hidden activation, "gelu" (as in LeWM) or "silu" (the CleanJepa default before v0.2).
+    """
+
+    def __init__(
+        self, input_dim: int, output_dim: int, hidden_dim: int = 2048, relu_out: bool = False, act: str = "gelu"
+    ):
         super().__init__()
+        if act not in ("gelu", "silu"):
+            raise ValueError(f"Unsupported act={act!r}")
         self.net = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
             nn.BatchNorm1d(hidden_dim),
-            nn.SiLU(),
+            nn.GELU() if act == "gelu" else nn.SiLU(),
             nn.Linear(hidden_dim, output_dim),
         )
         self.relu_out = relu_out

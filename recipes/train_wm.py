@@ -64,6 +64,7 @@ RESUME_FREE_ARGS = {
 # Values that checkpoints saved before these flags existed were trained with.
 LEGACY_ARGS = {
     "factorized": False, "no_projector": False, "sigreg_quadrature": "hermite", "val_fraction": 0.0, "val_split_seed": 0,
+    "projector_act": "silu",
 }  # fmt: skip
 # Settings that only matter for one regularizer.
 REG_ARGS = {
@@ -92,6 +93,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--pool", type=int, default=2, help="Spatial avg-pool factor when --rep patches.")
     p.add_argument("--head", choices=["direct", "residual"], default="direct")
     p.add_argument("--embed-dim", type=int, default=192)
+    p.add_argument("--projector-act", choices=["gelu", "silu"], default="gelu", help="Projector MLP activation (LeWM: gelu).")
     p.add_argument("--no-projector", action="store_true", help="Predict raw encoder features (needs --embed-dim to match the encoder).")
     p.add_argument("--enc-depth", type=int, default=12)
     p.add_argument("--enc-heads", type=int, default=3)
@@ -314,6 +316,7 @@ def main() -> None:
         predictor_heads=args.pred_heads,
         factorized_predictor=args.factorized,
         use_projector=not args.no_projector,
+        projector_act=args.projector_act,
     ).to(device)
 
     if args.reg == "sigreg":

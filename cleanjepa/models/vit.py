@@ -68,6 +68,8 @@ class ViTEncoder(nn.Module):
         heads: Number of attention heads (3 for ViT-Tiny, 6 for ViT-Small).
         mlp_ratio: FFN expansion ratio.
         dropout: Attention & MLP dropout.
+        use_cls_token: Prepend a learned CLS token. I-JEPA's encoder has none, so its recipe sets False;
+            then only "patches" and "all" outputs are available.
     """
 
     def __init__(
@@ -80,6 +82,7 @@ class ViTEncoder(nn.Module):
         heads: int = 3,
         mlp_ratio: float = 4.0,
         dropout: float = 0.0,
+        use_cls_token: bool = True,
     ):
         super().__init__()
         if img_size % patch_size != 0:
@@ -89,16 +92,19 @@ class ViTEncoder(nn.Module):
         self.grid_size = img_size // patch_size
         self.num_patches = self.grid_size * self.grid_size
         self.embed_dim = embed_dim
+        self.use_cls_token = use_cls_token
+        self.num_prefix = 1 if use_cls_token else 0
 
         self.patch_embed = nn.Conv2d(in_chans, embed_dim, kernel_size=patch_size, stride=patch_size)
-        self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
-        self.pos_embed = nn.Parameter(torch.zeros(1, 1 + self.num_patches, embed_dim))
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim)) if use_cls_token else None
+        self.pos_embed = nn.Parameter(torch.zeros(1, self.num_prefix + self.num_patches, embed_dim))
         self.blocks = nn.ModuleList(
             [TransformerBlock(embed_dim, heads, mlp_ratio, dropout) for _ in range(depth)]
         )
         self.norm = nn.LayerNorm(embed_dim)
 
-        nn.init.trunc_normal_(self.cls_token, std=0.02)
+        if self.cls_token is not None:
+            nn.init.trunc_normal_(self.cls_token, std=0.02)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
     def forward(
@@ -113,19 +119,23 @@ class ViTEncoder(nn.Module):
         Args:
             pixels: (B, C, H, W) tensor.
             mask_indices: Optional (B, M) indices of patch tokens to keep (for I-JEPA context).
-            return_tokens: "cls" -> (B, D), "patches" -> (B, N, D), "all" -> (B, 1+N, D).
+            return_tokens: "cls" -> (B, D), "patches" -> (B, N, D), "all" -> (B, num_prefix + N, D).
             pool: Spatial avg-pooling factor applied to patches when return_tokens == "patches".
         """
         B = pixels.size(0)
         patches = self.patch_embed(pixels).flatten(2).transpose(1, 2)  # (B, N, D)
-        patches = patches + self.pos_embed[:, 1:]
+        patches = patches + self.pos_embed[:, self.num_prefix :]
+        if return_tokens == "cls" and not self.use_cls_token:
+            raise ValueError('return_tokens="cls" needs use_cls_token=True')
 
         if mask_indices is not None:
             idx = mask_indices.unsqueeze(-1).expand(-1, -1, self.embed_dim)
             patches = torch.gather(patches, dim=1, index=idx)
 
-        cls = (self.cls_token + self.pos_embed[:, :1]).expand(B, -1, -1)
-        x = torch.cat([cls, patches], dim=1)
+        x = patches
+        if self.cls_token is not None:
+            cls = (self.cls_token + self.pos_embed[:, :1]).expand(B, -1, -1)
+            x = torch.cat([cls, patches], dim=1)
         for blk in self.blocks:
             x = blk(x)
         x = self.norm(x)
@@ -135,5 +145,5 @@ class ViTEncoder(nn.Module):
         if return_tokens == "all":
             return x
         if return_tokens == "patches":
-            return pool_patch_tokens(x[:, 1:], pool)
+            return pool_patch_tokens(x[:, self.num_prefix :], pool)
         raise ValueError(f"Unknown return_tokens={return_tokens!r}")

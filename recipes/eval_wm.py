@@ -70,6 +70,8 @@ def build_model(cfg: dict, action_dim: int, device: torch.device) -> JEPAWorldMo
         # here would load without error but run the wrong attention topology.
         factorized_predictor=cfg.get("factorized", False),
         use_projector=not cfg.get("no_projector", False),
+        # Checkpoints from before this flag used SiLU; activations have no parameters to detect it.
+        projector_act=cfg.get("projector_act", "silu"),
     ).to(device)
 
 
