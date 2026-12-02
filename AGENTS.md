@@ -14,11 +14,13 @@ cleanjepa/            # Library: depends only on torch
   regularizers/       # SIGReg, RDMReg, VICReg, EMA target encoder
   planners/           # CEM, MPPI, gradient planner, build_planner
   data/               # HDF5 trajectory dataset, toy square world (the synthetic data), episode splits
-  accel.py            # AMP/compile/fused-optimizer/DDP helpers
+  accel.py            # Fast math, determinism, compile, fused AdamW, GPU pixel normalization
   checkpoint.py       # cleanjepa.wm/v1 checkpoints: build_world_model, load_world_model
+  distributed.py      # DDP setup and the differentiable all-gather
   evaluation.py       # Collapse diagnostics, rollout error, probes, surprise scores, ROC AUC
   provenance.py       # Run metadata, dataset fingerprints
   results.py          # cleanjepa.result/v1 result files
+  training.py         # Plain training helpers: resume checks, run dirs, epoch seeds, LR schedule
   utils.py            # eval_mode
 recipes/              # One script per task, each with an explicit training loop; recipes import
                       # only public library names, never another recipe
