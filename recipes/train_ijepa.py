@@ -43,6 +43,7 @@ from cleanjepa import (
 )
 from cleanjepa.data import ToyTrajectoryDataset
 from cleanjepa.models import MaskedPredictor
+from cleanjepa.training import resume_mismatches, seed_epoch
 
 RESUME_FREE_ARGS = {"resume", "save_dir", "compile", "num_workers"}
 
@@ -193,9 +194,9 @@ def main() -> None:
     start_epoch, step = 1, 0
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
-        changed = {k for k, v in vars(args).items() if k not in RESUME_FREE_ARGS and ckpt["args"].get(k) != v}
+        changed = resume_mismatches(ckpt["args"], vars(args), free=RESUME_FREE_ARGS)
         if changed:
-            raise SystemExit(f"--resume mismatch in {sorted(changed)}: start a new run to change these.")
+            raise SystemExit(f"--resume mismatch in {sorted(k for k, _, _ in changed)}: start a new run to change these.")
         encoder.load_state_dict(ckpt["encoder"])
         ema.target.load_state_dict(ckpt["target"])
         predictor.load_state_dict(ckpt["predictor"])
@@ -208,8 +209,7 @@ def main() -> None:
     provenance = run_metadata()
 
     for epoch in range(start_epoch, args.epochs + 1):
-        torch.manual_seed(args.seed * 100_003 + epoch)
-        shuffle_rng.manual_seed(args.seed * 100_003 + epoch)
+        seed_epoch(args.seed, epoch, shuffle_rng)
         for frames in loader:
             px = gpu_normalize_pixels(frames.to(device).permute(0, 3, 1, 2), img_size=args.img_size)
             ctx_idx, tgt_idx = (m.to(device) for m in sample_masks(px.size(0), encoder.grid_size, mask_gen))
