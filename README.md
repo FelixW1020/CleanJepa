@@ -31,7 +31,7 @@
 
 ## Goals
 
-CleanJepa aims to be a nanoGPT for JEPAs: lightweight, made of reusable building blocks, fast through readable PyTorch-native optimizations, and able to reproduce a published result end to end. The first reference target is LeWM on PushT, which **has not been reproduced yet**. See [ROADMAP.md](ROADMAP.md) for the milestones and their order.
+CleanJepa aims to be a nanoGPT for JEPAs: lightweight, made of reusable building blocks, fast through readable PyTorch-native optimizations, and able to run a published benchmark end to end. The first reference check is LeWM on PushT (one training epoch, then closed-loop evaluation), which **has not been run yet**. It validates the pipeline and does not reproduce the paper's numbers. See [ROADMAP.md](ROADMAP.md) for the milestones and their order.
 
 ---
 
