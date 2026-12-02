@@ -9,7 +9,6 @@ in [ROADMAP.md](ROADMAP.md). The notes below only add how Claude works in this r
 
 - Place the request in one of the roadmap directions and finish it by that direction's standard.
   If it fits no direction or is out of scope, say so and ask before building it.
-- Prefer making existing building blocks faster, smaller, or more reusable over adding new surface.
 
 ## Where code runs
 
