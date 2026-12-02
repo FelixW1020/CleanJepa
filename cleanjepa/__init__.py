@@ -24,6 +24,7 @@ from cleanjepa.distributed import all_gather_with_grad, cleanup_distributed, ini
 from cleanjepa.evaluation import (
     effective_rank,
     latent_diagnostics,
+    logistic_probe,
     ridge_probe,
     roc_auc,
     rollout_mse,
@@ -81,6 +82,7 @@ __all__ = [
     # Evaluation
     "effective_rank",
     "latent_diagnostics",
+    "logistic_probe",
     "ridge_probe",
     "roc_auc",
     "rollout_mse",

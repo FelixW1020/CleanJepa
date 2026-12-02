@@ -5,6 +5,8 @@
 - `rollout_mse`: open-loop autoregressive latent rollout error per step.
 - `ridge_probe`: how linearly decodable ground-truth state (position, velocity, ...) is from latents.
   This is the standard representation test: collapse and missing information both show as low R^2.
+- `logistic_probe`: held-out classification accuracy of an L2-regularized logistic-regression head
+  fit on latents, for discrete integer class labels.
 - `surprise_scores`: one-step latent prediction error per frame. A model that has learned the
   dynamics should be more surprised by physically impossible transitions (violation of expectation).
 - `roc_auc`: how well a score separates normal from anomalous samples (0.5 = chance, 1 = perfect).
@@ -63,6 +65,64 @@ def ridge_probe(
 
 
 @torch.no_grad()
+def logistic_probe(
+    train_z: torch.Tensor,
+    train_y: torch.Tensor,
+    test_z: torch.Tensor,
+    test_y: torch.Tensor,
+    l2: float = 1e-3,
+    steps: int = 200,
+    lr: float = 1.0,
+) -> dict[str, torch.Tensor]:
+    """Fit an L2-regularized multinomial logistic-regression probe on latents and score accuracy.
+
+    Trained with a deterministic full-batch gradient loop (zero-initialized weights, fixed step
+    count, no sampling) after standardizing latents with training statistics, so repeated calls on
+    identical inputs are bit-identical. The probe runs on precomputed latents, so the encoder that
+    produced them is frozen by construction.
+
+    Args:
+        train_z, test_z: (M, D) latents.
+        train_y, test_y: (M,) or (M, 1) integer class labels in [0, C).
+        l2: Weight-decay penalty added to the mean cross-entropy loss (the bias is not penalized).
+        steps: Number of full-batch gradient-descent steps.
+        lr: Gradient-descent step size.
+
+    Returns:
+        `acc` (held-out classification accuracy) and `train_acc` (fit-split accuracy) as scalar
+        FP32 tensors; a large gap means overfitting.
+    """
+    y_train = train_y.long().view(-1)
+    y_test = test_y.long().view(-1)
+    # Size the head for every label that appears, so a held-out class cannot index out of bounds.
+    num_classes = int(torch.maximum(y_train.max(), y_test.max()).item()) + 1
+
+    z_mean, z_std = train_z.double().mean(0), train_z.double().std(0).clamp_min(1e-8)
+
+    def features(z: torch.Tensor) -> torch.Tensor:
+        x = (z.double() - z_mean) / z_std
+        # Appended constant column gives the probe a bias term.
+        ones = torch.ones(x.size(0), 1, dtype=x.dtype, device=x.device)
+        return torch.cat([x, ones], dim=1)
+
+    X = features(train_z)
+    onehot = torch.zeros(X.size(0), num_classes, dtype=X.dtype, device=X.device)
+    onehot.scatter_(1, y_train.unsqueeze(1), 1.0)
+    weight = torch.zeros(X.size(1), num_classes, dtype=X.dtype, device=X.device)
+    for _ in range(steps):
+        prob = torch.softmax(X @ weight, dim=1)
+        grad = X.T @ (prob - onehot) / X.size(0)
+        grad[:-1] += l2 * weight[:-1]  # the bias row is not penalized
+        weight -= lr * grad
+
+    def accuracy(z: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        pred = (features(z) @ weight).argmax(dim=1)
+        return (pred == y).float().mean()
+
+    return {"acc": accuracy(test_z, y_test).float(), "train_acc": accuracy(train_z, y_train).float()}
+
+
+@torch.no_grad()
 def surprise_scores(model: JEPAWorldModel, pixels: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
     """One-step latent prediction error for every frame that has a full history.
 
@@ -76,7 +136,7 @@ def surprise_scores(model: JEPAWorldModel, pixels: torch.Tensor, actions: torch.
     """
     H, T = model.history_size, pixels.size(1)
     if T <= H:
-        raise ValueError(f"Need more than history_size={H} frames, got {T}")
+        raise ValueError(f"Need more than history_size={H} frames, got T={T}")
     with eval_mode(model):
         emb = model.encode_pixels(pixels).float()  # (B, T, D) or (B, T, N, D)
         act = model.encode_actions(actions)
