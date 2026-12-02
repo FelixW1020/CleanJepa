@@ -7,8 +7,8 @@ from collections.abc import Collection
 import torch
 from torch.utils.data import Dataset
 
-IMAGENET_MEAN = (0.485, 0.456, 0.406)
-IMAGENET_STD = (0.229, 0.224, 0.225)
+# Re-exported from here for older imports; one definition keeps CPU and GPU normalization identical.
+from cleanjepa.accel import IMAGENET_MEAN, IMAGENET_STD
 
 
 class SyntheticTrajectoryDataset(Dataset):
