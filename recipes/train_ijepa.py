@@ -9,12 +9,12 @@ Follows the official I-JEPA setup (facebookresearch/ijepa, configs/in1k_vith14_e
   - AdamW with linear LR warmup (from 20% of the peak, over the first 13% of steps, as 40 of 300
     epochs) then cosine decay to ~0, and weight decay cosine-increased from 0.04 to 0.4.
 
-Differences from the official code: smaller default model and image size so the demo runs in
-minutes, context blocks are trimmed to a common length by a random subset (official: the first k
-indices), and one predictor pass covers all 4 target blocks at once (official: one pass per block).
+Differences from the official code: a smaller default model and image size, context blocks are
+trimmed to a common length by a random subset (official: the first k indices), and one predictor
+pass covers all 4 target blocks at once (official: one pass per block).
 
 Data: --data reads frames from an HDF5 `pixels` column (e.g. a world-model dataset); without it the
-recipe trains on synthetic moving-square frames, which only demonstrates the training loop.
+recipe trains on frames of the toy square world (`cleanjepa.data.toy`).
 
 Example:
   python recipes/train_ijepa.py --epochs 10 --save-dir runs/ijepa

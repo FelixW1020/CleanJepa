@@ -44,7 +44,7 @@ Remaining differences from LeWM's eval.py:
     differ even with the same seed.
   - Actions are not clipped by the policy; the environment applies its own action bounds.
 
-Example (Colab, Python 3.12 venv):
+Example (Python 3.12 environment with swm):
   MUJOCO_GL=egl python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht \
       --data /path/to/pusht_expert_train.h5 --out runs/pusht_lewm/eval_seed42.json
 """

@@ -12,8 +12,8 @@ Follows the official V-JEPA setup (facebookresearch/jepa, configs/pretrain/vitl1
 Differences from the official code: a much smaller default model and clip, and masks of different
 sizes within a batch are trimmed to the smallest by a random subset (official: the first k indices).
 
-Data: --data reads clips from an HDF5 trajectory file; without it the recipe trains on synthetic
-moving-square videos, which only demonstrates the training loop.
+Data: --data reads clips from an HDF5 trajectory file; without it the recipe trains on clips of
+the toy square world (`cleanjepa.data.toy`).
 
 Example:
   python recipes/train_vjepa.py --epochs 10 --save-dir runs/vjepa

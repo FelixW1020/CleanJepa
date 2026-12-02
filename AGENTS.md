@@ -128,6 +128,10 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
 - Explain *why*, not *what*: comment non-obvious invariants and failure modes (e.g. why token SIGReg
   must never pool `B * N`); skip comments that restate the code.
 - Cite papers by name in module docstrings (e.g. `LeJEPA / LeWM`, `I-JEPA`, `Rectified LpJEPA / LpWM`).
+- Describe what the code does, not how far it has been checked or how well it performed. Code,
+  docstrings, comments, and help strings never record verification status ("not yet verified",
+  "only tested on CPU"), experiment outcomes, benchmark numbers, run times, or project progress.
+  That material belongs in PRs and run records outside the repository (see "Results and data").
 
 ## Testing instructions
 

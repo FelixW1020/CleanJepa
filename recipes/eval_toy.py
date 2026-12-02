@@ -31,7 +31,7 @@ This toy task has no official counterpart. The protocol follows LeWM's MPC evalu
 a goal frame, execute, replan) on a world whose dynamics are known exactly. Results use the
 `cleanjepa.result/v1` format.
 
-Full pipeline (minutes on one GPU; small models suit 16x16 frames):
+Full pipeline (small models suit 16x16 frames):
   python recipes/toy_data.py --out data/toy/toy.h5 --episodes 2000 --seed 0
   python recipes/train_wm.py --data data/toy/toy.h5 --frameskip 1 --history-size 3 \
       --img-size 16 --patch-size 4 --embed-dim 64 --enc-depth 4 --enc-heads 4 \

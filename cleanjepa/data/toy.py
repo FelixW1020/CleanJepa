@@ -1,4 +1,4 @@
-"""Toy square world: the smallest world model task, for checking train -> probe -> plan in minutes.
+"""Toy square world: the smallest action-conditioned world model task.
 
 The world is a 16x16 RGB image with a black background and one white 4x4 square. Its whole state
 is the square's position `pos = (x, y)` in [0, 1]^2, and one frame shows the whole state (no
@@ -13,8 +13,8 @@ the image. In pixel units the square's centre is `square / 2 + (size - square) *
 rounding to whole pixels. Rounding means a frame pins `pos` down to within half a pixel cell,
 `0.5 / (size - square)` per axis (1/24 at the defaults).
 
-This is a sanity-check world for the LeWM-style pipeline (`recipes/toy_data.py`,
-`recipes/train_wm.py`, `recipes/probe_wm.py`, `recipes/eval_toy.py`), not a benchmark. It is also
+The LeWM-style pipeline runs on it end to end (`recipes/toy_data.py`, `recipes/train_wm.py`,
+`recipes/probe_wm.py`, `recipes/eval_toy.py`). It is also
 the synthetic data of `train_wm.py --synthetic`, `demo_manifold.py`, and the I-JEPA and V-JEPA
 recipes without `--data`.
 """

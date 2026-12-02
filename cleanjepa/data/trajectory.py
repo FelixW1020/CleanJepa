@@ -1,6 +1,6 @@
 """HDF5 trajectory dataset for JEPA world models (LeWM format) and episode splits.
 
-The synthetic world for smoke tests and sanity checks is the toy square world in `cleanjepa.data.toy`.
+The synthetic counterpart is the toy square world in `cleanjepa.data.toy`.
 """
 
 from __future__ import annotations
