@@ -80,6 +80,46 @@ def test_ridge_probe_recovers_linear_state():
     assert unrelated["r2_mean"] < 0.05
 
 
+def _class_blobs(per_class: int, dim: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Three linearly separable Gaussian blobs with means on separate axes."""
+    g = torch.Generator().manual_seed(seed)
+    centers = 3.0 * torch.eye(3, dim)
+    y = torch.arange(3).repeat_interleave(per_class)
+    return centers[y] + 0.5 * torch.randn(y.numel(), dim, generator=g), y
+
+
+def test_logistic_probe_separates_classes():
+    from cleanjepa import logistic_probe
+
+    train_z, train_y = _class_blobs(60, 8, seed=0)
+    test_z, test_y = _class_blobs(40, 8, seed=1)
+    out = logistic_probe(train_z, train_y, test_z, test_y)
+    assert set(out) == {"acc", "train_acc"}
+    assert out["acc"].ndim == 0 and not out["acc"].requires_grad
+    assert out["acc"] > 0.9 and out["train_acc"] > 0.9
+    # Deterministic, and (M, 1) labels give the same result as (M,) labels.
+    again = logistic_probe(train_z, train_y.unsqueeze(1), test_z, test_y.unsqueeze(1))
+    assert torch.equal(out["acc"], again["acc"])
+    assert torch.equal(out["train_acc"], again["train_acc"])
+
+
+def test_logistic_probe_known_answers():
+    from cleanjepa import logistic_probe
+
+    # With no steps the weights stay zero, every logit ties, and argmax picks class 0, so the
+    # accuracy is exactly the fraction of class-0 labels.
+    z = torch.randn(8, 4)
+    y = torch.tensor([0, 1, 2, 0, 1, 2, 1, 1])
+    out = logistic_probe(z, y, z[:4], y[:4], steps=0)
+    assert out["train_acc"].item() == 2 / 8 and out["acc"].item() == 2 / 4
+    # A held-out class never seen in training must not index out of bounds; it is never predicted.
+    train_z, train_y = _class_blobs(30, 8, seed=0)
+    keep = train_y < 2
+    test_z, test_y = _class_blobs(20, 8, seed=1)
+    unseen = logistic_probe(train_z[keep], train_y[keep], test_z, test_y)
+    assert unseen["acc"] <= 2 / 3
+
+
 def test_roc_auc_known_values():
     from cleanjepa.evaluation import roc_auc
 
