@@ -338,6 +338,13 @@ class _FakeCompiled(torch.nn.Module):
         return self._orig_mod(*args, **kwargs)
 
 
+def _placeholder_data(tmp_path):
+    """A real file for --data when the dataset class itself is replaced (the run fingerprints the file)."""
+    path = tmp_path / "placeholder.h5"
+    path.write_bytes(b"placeholder")
+    return str(path)
+
+
 def _train(monkeypatch, train_wm, *extra):
     monkeypatch.setattr(sys, "argv", ["train_wm.py", *TINY_TRAIN_ARGS, *extra])
     train_wm.main()
@@ -369,7 +376,7 @@ def test_train_resume_compiled_and_save_action_stats(monkeypatch, tmp_path):
     train_wm = _load_recipe("train_wm")
     monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
     monkeypatch.setattr(train_wm, "maybe_compile", lambda module, mode: _FakeCompiled(module))
-    common = ["--data", "unused.h5", "--compile", "default", "--save-dir", str(tmp_path)]
+    common = ["--data", _placeholder_data(tmp_path), "--compile", "default", "--save-dir", str(tmp_path)]
 
     _train(monkeypatch, train_wm, *common, "--epochs", "2")
     first = tmp_path / "epoch_01.pt"
@@ -409,7 +416,7 @@ def test_eval_preflight_reports_no_benchmark_result(monkeypatch, tmp_path, capsy
     np = pytest.importorskip("numpy")
     train_wm = _load_recipe("train_wm")
     monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
-    _train(monkeypatch, train_wm, "--data", "unused.h5", "--epochs", "1", "--save-dir", str(tmp_path / "real"))
+    _train(monkeypatch, train_wm, "--data", _placeholder_data(tmp_path), "--epochs", "1", "--save-dir", str(tmp_path / "real"))
     _train(monkeypatch, train_wm, "--synthetic", "--epochs", "1", "--save-dir", str(tmp_path / "synthetic"))
 
     # Only steps 0 and 1 of the 27-step episode have a goal 25 steps later. The other is too short.
@@ -526,7 +533,7 @@ def test_no_projector_predicts_raw_frozen_features():
 def test_resume_matches_uninterrupted_run(monkeypatch, tmp_path, num_workers):
     train_wm = _load_recipe("train_wm")
     monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
-    common = ["--data", "unused.h5", "--epochs", "3", "--num-workers", num_workers]
+    common = ["--data", _placeholder_data(tmp_path), "--epochs", "3", "--num-workers", num_workers]
     _train(monkeypatch, train_wm, *common, "--save-dir", str(tmp_path / "full"))
     # Resume at epoch 3: by then persistent workers have already been reused in the full run.
     resume = ["--resume", str(tmp_path / "full" / "epoch_02.pt"), "--save-dir", str(tmp_path / "resumed")]
@@ -782,3 +789,62 @@ def test_hdf5_dataset_windows_and_actions(tmp_path):
     assert torch.allclose(data[0]["pixels"], gpu_normalize_pixels(raw[0]["pixels"]), atol=1e-5)
     with pytest.raises(ValueError, match="consecutive steps"):
         HDF5TrajectoryDataset(str(path), num_steps=4, frameskip=2, img_size=8)
+
+
+def test_provenance_and_dataset_fingerprint(tmp_path):
+    from cleanjepa import file_fingerprint, run_metadata
+
+    meta = run_metadata()
+    for key in ("git_commit", "git_dirty", "python", "torch", "device", "argv", "deterministic", "time_utc"):
+        assert key in meta
+    json.dumps(meta)  # Must be storable in JSON results.
+    data = tmp_path / "data.bin"
+    data.write_bytes(bytes(range(256)) * 50_000)
+    first = file_fingerprint(data, chunk=1024)
+    assert first == file_fingerprint(data, chunk=1024)
+    with data.open("r+b") as f:  # One changed byte in the middle is detected.
+        f.seek(len(bytes(range(256)) * 25_000))
+        f.write(b"\xff")
+    assert file_fingerprint(data, chunk=1024) != first
+
+
+def test_enable_determinism_sets_and_restores_flags():
+    from cleanjepa import enable_determinism
+
+    saved = (torch.are_deterministic_algorithms_enabled(), torch.backends.cudnn.benchmark, torch.backends.cudnn.deterministic)
+    try:
+        enable_determinism()
+        assert torch.are_deterministic_algorithms_enabled() and not torch.backends.cudnn.benchmark
+        assert torch.backends.cudnn.deterministic and os.environ["CUBLAS_WORKSPACE_CONFIG"]
+    finally:
+        torch.use_deterministic_algorithms(saved[0])
+        torch.backends.cudnn.benchmark, torch.backends.cudnn.deterministic = saved[1], saved[2]
+
+
+def test_checkpoints_record_provenance_and_reject_changed_data(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
+    data = tmp_path / "data.h5"
+    data.write_bytes(b"version one")
+    args = ["--data", str(data), "--epochs", "2", "--save-dir", str(tmp_path / "run")]
+    _train(monkeypatch, train_wm, *args)
+    ckpt = torch.load(tmp_path / "run" / "epoch_01.pt", map_location="cpu")
+    assert ckpt["data_fingerprint"]["size"] == len(b"version one")
+    assert ckpt["provenance"]["torch"] == torch.__version__
+    runs = [json.loads(line) for line in (tmp_path / "run" / "runs.jsonl").read_text().splitlines()]
+    assert len(runs) == 1 and runs[0]["start_step"] == 0 and "git_commit" in runs[0]
+
+    data.write_bytes(b"version two")
+    with pytest.raises(SystemExit, match="dataset file changed"):
+        _train(monkeypatch, train_wm, *args, "--resume", str(tmp_path / "run" / "epoch_01.pt"))
+
+
+def test_bench_speed_reports_protocol(monkeypatch, tmp_path):
+    out = tmp_path / "bench.json"
+    argv = ["bench_speed.py", "--img-size", "28", "--patch-size", "7", "--embed-dim", "32", "--enc-depth", "1"]
+    argv += ["--enc-heads", "4", "--pred-depth", "1", "--batch-size", "2", "--warmup", "1", "--steps", "3", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    _load_recipe("bench_speed").main()
+    result = json.loads(out.read_text())
+    assert result["p10_ms"] <= result["median_ms"] <= result["p90_ms"]
+    assert result["config"]["steps"] == 3 and "provenance" in result

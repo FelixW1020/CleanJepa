@@ -138,6 +138,13 @@ planner = CEMSolver(wm, horizon=5, num_samples=300, topk=30, n_steps=30)
 
 ---
 
+## Reproducibility
+
+- **Provenance**: every checkpoint stores `provenance` (commit, whether the tree had uncommitted changes, Python/PyTorch/CUDA versions, GPU, command line) and a `data_fingerprint` of the dataset file. Each launch also appends a line to `<save-dir>/runs.jsonl`. Resuming refuses a changed dataset file.
+- **Determinism**: `--deterministic` disables TF32 and the cuDNN autotuner and requests deterministic kernels. It is slower, and kernels without a deterministic version only warn.
+- **DINOv2**: the hub code is pinned to a fixed `facebookresearch/dinov2` commit (`DINOV2_REVISION`). The weights come from the URLs that code names.
+- **Speed**: `recipes/bench_speed.py` times training steps with a fixed protocol (warmup, CUDA synchronization, median and percentiles) and records the environment.
+
 ## Key Implementation Details
 
 A few subtle details that make or break JEPA world models (baked directly into `cleanjepa/`):
@@ -162,7 +169,7 @@ A few subtle details that make or break JEPA world models (baked directly into `
 
 ### 2. Speed-of-Light (SOL) Acceleration (Tesla T4)
 
-> **Historical result, not currently reproducible.** The benchmark script, raw logs, commit, seed, and software versions were not recorded. It also predates the FP32 regularizer fix and the current SIGReg quadrature. Do not compare it with current code.
+> **Historical result, not currently reproducible.** Re-measure with `recipes/bench_speed.py` before comparing. The original benchmark script, raw logs, commit, seed, and software versions were not recorded. It also predates the FP32 regularizer fix and the current SIGReg quadrature. Do not compare it with current code.
 
 LeWM ViT-Tiny (`224×224`, `patch=14`, `D=192`, `enc=12L`, `pred=6L`, `B=32`, `T=4`, `1.34 TFLOPs/step` fwd+bwd; measured T4 FP16 GEMM peak `21.9 TFLOPS`, FP16 SOL ceiling `61.4 ms/step`):
 
@@ -201,12 +208,14 @@ CleanJepa/
 │   │   ├── mppi.py          # Batched MPPI planner
 │   │   └── grad.py          # Differentiable gradient-based latent planner
 │   ├── _utils.py            # Internal helper (temporary eval mode)
+│   ├── provenance.py        # Run metadata and dataset fingerprints
 │   ├── accel.py             # Pure-PyTorch acceleration primitives (TF32, fused AdamW, compile)
 │   ├── metrics.py           # Latent collapse diagnostics (effective rank, std, rollout MSE)
 │   └── data/
 │       └── trajectory.py    # HDF5 trajectory dataset + synthetic smoke dataset
 ├── recipes/
 │   ├── train_wm.py          # Composable JEPA World Model training script
+│   ├── bench_speed.py       # Training-step speed benchmark with a fixed protocol
 │   ├── eval_wm.py           # Planning evaluation preflight (no env rollouts yet)
 │   ├── demo_manifold.py     # One-command latent manifold & rollout visual demo
 │   ├── train_ijepa.py       # Minimal I-JEPA training script (2D block masking)
