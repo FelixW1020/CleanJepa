@@ -166,6 +166,10 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
   - `refactor(<scope>)` for restructuring without a behavior change
   - `docs`, `test`, `ci`, and `chore` (packaging, `.gitignore`, metadata)
 - **Scopes**: `models`, `reg`, `planners`, `data`, `recipes`, `tests`, `repo`.
+- **Pull requests**: merge with *Squash and merge* only (the repository allows no other method), so
+  each PR lands on `main` as one commit. Set the PR title to a Conventional Commits subject before
+  merging; it becomes the commit subject. Maintainer fixes to a contributor's PR are pushed to the
+  PR branch, not opened as a new PR, so the squash commit keeps the contributor's credit.
 - **Auto-push**: after every meaningful, verified update (tests pass, `git diff --check` is clean, no
   scratch files staged), commit and `git push origin main`. The `main` branch requires the `test` CI
   check, so check the CI result after pushing.
