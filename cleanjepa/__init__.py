@@ -3,6 +3,7 @@
 from cleanjepa.accel import (
     all_gather_with_grad,
     cleanup_distributed,
+    enable_determinism,
     enable_fast_math,
     gpu_normalize_pixels,
     init_distributed,
@@ -21,6 +22,7 @@ from cleanjepa.models import (
     ViTEncoder,
 )
 from cleanjepa.planners import CEMSolver, GradientPlanner, MPPISolver
+from cleanjepa.provenance import file_fingerprint, run_metadata
 from cleanjepa.regularizers import (
     EMAEncoder,
     RDMReg,
@@ -49,11 +51,14 @@ __all__ = [
     "all_gather_with_grad",
     "cleanup_distributed",
     "effective_rank",
+    "enable_determinism",
     "enable_fast_math",
+    "file_fingerprint",
     "gpu_normalize_pixels",
     "init_distributed",
     "latent_diagnostics",
     "make_adamw",
     "maybe_compile",
     "rollout_mse",
+    "run_metadata",
 ]

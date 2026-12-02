@@ -42,12 +42,15 @@ from cleanjepa import (
     SIGReg,
     VICReg,
     ViTEncoder,
+    enable_determinism,
     enable_fast_math,
+    file_fingerprint,
     gpu_normalize_pixels,
     latent_diagnostics,
     make_adamw,
     maybe_compile,
     rollout_mse,
+    run_metadata,
 )
 from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
 
@@ -55,6 +58,7 @@ from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
 # may move; its action statistics and number of steps per epoch are compared instead.
 RESUME_FREE_ARGS = {
     "data", "num_workers", "compile", "save_dir", "resume", "log_every", "wandb", "wandb_project", "run_name",
+    "deterministic",
 }  # fmt: skip
 # Values that checkpoints saved before these flags existed were trained with.
 LEGACY_ARGS = {"factorized": False, "no_projector": False, "sigreg_quadrature": "hermite"}
@@ -104,6 +108,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--amp", choices=["none", "bf16", "fp16"], default="none", help="Mixed-precision mode.")
     p.add_argument("--compile", choices=["none", "default", "reduce-overhead"], default="none", help="Optional torch.compile mode.")
     p.add_argument("--seed", type=int, default=3072)
+    p.add_argument("--deterministic", action="store_true", help="Bit-reproducible GPU runs where possible (slower).")
     p.add_argument("--num-workers", type=int, default=4)
     # Checkpointing & logging
     p.add_argument("--save-dir", type=str, default=None, help="Directory for checkpoints and metrics.jsonl.")
@@ -137,14 +142,18 @@ def _resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, boo
     return True, torch.float16, True
 
 
-def _append_jsonl(path: Path, record: dict[str, float | int]) -> None:
+def _append_jsonl(path: Path, record: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 
 
 def check_resume(
-    ckpt: dict, args: argparse.Namespace, action_stats: dict[str, torch.Tensor] | None, steps_per_epoch: int
+    ckpt: dict,
+    args: argparse.Namespace,
+    action_stats: dict[str, torch.Tensor] | None,
+    steps_per_epoch: int,
+    data_fingerprint: dict[str, object] | None = None,
 ) -> None:
     """Refuse to resume if any setting or dataset property would change the experiment.
 
@@ -165,6 +174,9 @@ def check_resume(
     if saved_stats is not None and action_stats is not None:
         if any(not torch.equal(saved_stats[k].cpu(), action_stats[k].cpu()) for k in ("mean", "std")):
             raise SystemExit("--resume mismatch: the dataset's action statistics differ from the checkpoint's.")
+    saved_print = ckpt.get("data_fingerprint")
+    if saved_print is not None and data_fingerprint is not None and saved_print != data_fingerprint:
+        raise SystemExit(f"--resume mismatch: the dataset file changed ({saved_print} != {data_fingerprint}).")
 
 
 def prepare_save_dir(save_dir: Path, resume: str | None, global_step: int) -> None:
@@ -182,7 +194,10 @@ def prepare_save_dir(save_dir: Path, resume: str | None, global_step: int) -> No
 def main() -> None:
     args = parse_args()
     torch.manual_seed(args.seed)
-    enable_fast_math()
+    if args.deterministic:
+        enable_determinism()
+    else:
+        enable_fast_math()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp, amp_dtype, use_scaler = _resolve_amp(args.amp, device)
 
@@ -204,6 +219,8 @@ def main() -> None:
         action_dim = dataset.action_dim
         # Planners output normalized actions; evaluation needs these (A_raw,) stats to undo that.
         action_stats = {"mean": dataset.act_mean, "std": dataset.act_std}
+    data_fingerprint = None if args.synthetic else file_fingerprint(args.data)
+    provenance = run_metadata()
 
     num_workers = 0 if args.synthetic else args.num_workers
     # Shuffling and worker seeding get their own generators so that neither depends on how much
@@ -278,7 +295,7 @@ def main() -> None:
     global_step = 0
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
-        check_resume(ckpt, args, action_stats, len(loader))
+        check_resume(ckpt, args, action_stats, len(loader), data_fingerprint)
         model.load_state_dict(ckpt["model"])
         if "optimizer" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer"])
@@ -298,6 +315,11 @@ def main() -> None:
 
     if args.save_dir:
         prepare_save_dir(Path(args.save_dir), args.resume, global_step)
+        # One record per launch (a resumed run adds a line), so every metric row can be traced.
+        _append_jsonl(
+            Path(args.save_dir) / "runs.jsonl",
+            {"start_step": global_step, "args": vars(args), "data_fingerprint": data_fingerprint, **provenance},
+        )
 
     wandb_run = None
     if args.wandb:
@@ -417,6 +439,8 @@ def main() -> None:
                 "scheduler": scheduler.state_dict(),
                 "args": vars(args),
                 "action_stats": action_stats,
+                "data_fingerprint": data_fingerprint,
+                "provenance": provenance,
                 "steps_per_epoch": len(loader),
                 "args_resolved": True,  # Older checkpoints stored unresolved --synthetic image sizes.
                 "epoch": epoch,

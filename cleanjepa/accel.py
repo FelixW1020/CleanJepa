@@ -30,6 +30,21 @@ def enable_fast_math() -> None:
     torch.backends.cudnn.benchmark = True
 
 
+def enable_determinism() -> None:
+    """Make repeated runs bit-identical where PyTorch can, at some speed cost.
+
+    Disables TF32 and the cuDNN autotuner, and asks PyTorch for deterministic kernels. Kernels that
+    have no deterministic version warn instead of failing. Call this before any CUDA work: cuBLAS
+    reads CUBLAS_WORKSPACE_CONFIG when it is first used.
+    """
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    torch.use_deterministic_algorithms(True, warn_only=True)
+
+
 def disable_autocast(device: torch.device) -> AbstractContextManager:
     """Return a context that disables autocast on `device`.
 

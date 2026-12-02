@@ -23,3 +23,6 @@ venv/
 *.hdf5
 *.mp4
 *.log
+
+# Local preview config
+/.claude/launch.json

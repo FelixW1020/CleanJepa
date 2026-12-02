@@ -30,6 +30,8 @@ from cleanjepa import (
     JEPAWorldModel,
     MPPISolver,
     ViTEncoder,
+    file_fingerprint,
+    run_metadata,
 )
 
 ENV_PRESETS: dict[str, dict] = {
@@ -175,6 +177,8 @@ def main() -> None:
         "num_eval": args.num_eval,
         "has_action_stats": has_action_stats,
         "status": "preflight_only",
+        "data_fingerprint": file_fingerprint(args.data),
+        "provenance": run_metadata(),
     }
     if args.out:
         Path(args.out).write_text(json.dumps(result, indent=2) + "\n")

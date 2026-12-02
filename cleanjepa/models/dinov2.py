@@ -11,6 +11,10 @@ from torch import nn
 
 from cleanjepa.models.vit import pool_patch_tokens
 
+# The facebookresearch/dinov2 commit whose hub code builds the model. Pinning it keeps the
+# architecture fixed; the weights still come from the URLs that this code names.
+DINOV2_REVISION = "7764ea0f912e53c92e82eb78a2a1631e92725fc8"
+
 DINOV2_DIMS = {
     "dinov2_vits14": 384,
     "dinov2_vitb14": 768,
@@ -52,7 +56,7 @@ class FrozenDINOv2Encoder(nn.Module):
         else:
             if model_name not in DINOV2_DIMS:
                 raise ValueError(f"Unknown DINOv2 model_name={model_name!r}; expected one of {tuple(DINOV2_DIMS)}")
-            self.backbone = torch.hub.load("facebookresearch/dinov2", model_name)
+            self.backbone = torch.hub.load(f"facebookresearch/dinov2:{DINOV2_REVISION}", model_name)
             self.embed_dim = DINOV2_DIMS[model_name]
 
         self.backbone.eval()
