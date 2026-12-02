@@ -2,7 +2,7 @@
 
 Instructions for coding agents working on this repository. Goals and the roadmap live in
 [ROADMAP.md](ROADMAP.md); human-facing docs live in [README.md](README.md) and
-[CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md). Do not add other documents (see "Documentation").
 
 ## Project overview
 
@@ -67,7 +67,7 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
   shapes (an activation, an attention topology, a quadrature) must default to the old behavior when
   an older checkpoint lacks it (see `LEGACY_ARGS` and `eval_wm.build_model`).
 - **Fidelity**: every method states its paper in the module docstring, and every recipe lists its
-  remaining differences from the official code in its docstring and in the README.
+  remaining differences from the official code in its docstring.
 
 ## Performance implementation rules
 
@@ -104,6 +104,18 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
   - Guard divisions and square roots with `eps` or `.clamp_min(...)`.
 - **PyTorch 2.1 compatibility**: when autocast is disabled, pass `torch.bfloat16` as its dtype;
   PyTorch 2.1 rejects other CPU autocast dtypes even when disabled.
+
+## Documentation
+
+- The repository keeps only these documents: `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`,
+  `AGENTS.md`, `CLAUDE.md`, `ROADMAP.md`, and `LICENSE`.
+- Do not add a `docs/` folder or other Markdown files: no experiment reports, results write-ups,
+  benchmark figures, design notes, or planning documents. Keep that material outside the repository.
+  GitHub configuration under `.github/` (issue and PR templates, `SECURITY.md`) is not affected.
+- Method details, differences from the official code, and usage belong in module and recipe
+  docstrings, where they stay next to the code they describe.
+- Keep the README short: what the project is, how to install and run it, the methods table, and a
+  library example. It is not a place for experiment results.
 
 ## Comments and docstrings
 

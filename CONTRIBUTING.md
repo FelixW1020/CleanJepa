@@ -26,7 +26,7 @@ pip install -e ".[dev,wm]"
 
 1. **Building blocks** go in `cleanjepa/` (a model in `models/`, a loss in `regularizers/`, a planner in `planners/`). Document tensor shapes and cite the paper in the module docstring.
 2. **Training** goes in a single recipe in `recipes/` with an explicit loop. Follow `train_wm.py` for resume (`check_resume`), per-epoch seeding, provenance, and held-out validation.
-3. **Fidelity**: compare every setting with the official code and config. List each remaining difference in the recipe docstring and in the README's "Known differences".
+3. **Fidelity**: compare every setting with the official code and config. List each remaining difference in the recipe or module docstring.
 4. **Tests**: add a CPU test for the module and an end-to-end test for the recipe, including exact resume where the recipe supports it.
 
 ## Reporting results
