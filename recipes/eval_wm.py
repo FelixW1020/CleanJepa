@@ -42,23 +42,9 @@ ENV_PRESETS: dict[str, dict] = {
 }
 
 
-def load_model_from_ckpt(
-    ckpt_path: str, device: torch.device
-) -> tuple[JEPAWorldModel, dict, dict[str, torch.Tensor] | None]:
-    """Rebuild a trained model from a `recipes/train_wm.py` checkpoint.
-
-    Returns:
-        (model, training args, action_stats). `action_stats` holds the `mean` and `std` (A_raw,)
-        used to normalize training actions, or None for synthetic runs and older checkpoints.
-    """
-    payload = torch.load(ckpt_path, map_location=device)
-    cfg = payload["args"]
+def build_model(cfg: dict, action_dim: int, device: torch.device) -> JEPAWorldModel:
+    """Build an untrained model with the architecture that a train_wm.py config describes."""
     img_size, patch_size = cfg.get("img_size", 224), cfg.get("patch_size", 14)
-    if cfg.get("synthetic") and not payload.get("args_resolved", False):
-        # Older synthetic runs replaced these two default values without recording it.
-        img_size = 56 if img_size == 224 else img_size
-        patch_size = 7 if patch_size == 14 else patch_size
-
     if cfg.get("encoder", "vit") == "dinov2":
         encoder = FrozenDINOv2Encoder(model_name=cfg.get("dinov2_model", "dinov2_vits14"), img_size=img_size)
     else:
@@ -69,10 +55,7 @@ def load_model_from_ckpt(
             depth=cfg["enc_depth"],
             heads=cfg["enc_heads"],
         )
-
-    # Infer action_dim directly from saved action_encoder weights
-    action_dim = int(payload["model"]["action_encoder.net.0.weight"].shape[1])
-    model = JEPAWorldModel(
+    return JEPAWorldModel(
         encoder=encoder,
         action_dim=action_dim,
         embed_dim=cfg["embed_dim"],
@@ -88,6 +71,30 @@ def load_model_from_ckpt(
         factorized_predictor=cfg.get("factorized", False),
         use_projector=not cfg.get("no_projector", False),
     ).to(device)
+
+
+def load_model_from_ckpt(
+    ckpt_path: str, device: torch.device
+) -> tuple[JEPAWorldModel, dict, dict[str, torch.Tensor] | None]:
+    """Rebuild a trained model from a `recipes/train_wm.py` checkpoint.
+
+    Returns:
+        (model in eval mode, training args with resolved image sizes, action_stats). `action_stats`
+        holds the `mean` and `std` (A_raw,) used to normalize training actions, or None for synthetic
+        runs and older checkpoints.
+    """
+    payload = torch.load(ckpt_path, map_location=device)
+    cfg = dict(payload["args"])
+    img_size, patch_size = cfg.get("img_size", 224), cfg.get("patch_size", 14)
+    if cfg.get("synthetic") and not payload.get("args_resolved", False):
+        # Older synthetic runs replaced these two default values without recording it.
+        img_size = 56 if img_size == 224 else img_size
+        patch_size = 7 if patch_size == 14 else patch_size
+    cfg["img_size"], cfg["patch_size"] = img_size, patch_size
+
+    # Infer action_dim directly from saved action_encoder weights
+    action_dim = int(payload["model"]["action_encoder.net.0.weight"].shape[1])
+    model = build_model(cfg, action_dim, device)
     model.load_state_dict(payload["model"])
     model.eval()
     return model, cfg, payload.get("action_stats")

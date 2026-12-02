@@ -52,16 +52,19 @@ from cleanjepa import (
     rollout_mse,
     run_metadata,
 )
-from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
+from cleanjepa._utils import eval_mode
+from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset, split_episodes
 
 # Settings that may differ when resuming, because they do not change the experiment. The dataset file
 # may move; its action statistics and number of steps per epoch are compared instead.
 RESUME_FREE_ARGS = {
     "data", "num_workers", "compile", "save_dir", "resume", "log_every", "wandb", "wandb_project", "run_name",
-    "deterministic",
+    "deterministic", "val_batches",
 }  # fmt: skip
 # Values that checkpoints saved before these flags existed were trained with.
-LEGACY_ARGS = {"factorized": False, "no_projector": False, "sigreg_quadrature": "hermite"}
+LEGACY_ARGS = {
+    "factorized": False, "no_projector": False, "sigreg_quadrature": "hermite", "val_fraction": 0.0, "val_split_seed": 0,
+}  # fmt: skip
 # Settings that only matter for one regularizer.
 REG_ARGS = {
     "sigreg_token_mode": "sigreg", "sigreg_quadrature": "sigreg", "rdm_p": "rdmreg", "rdm_mu": "rdmreg",
@@ -79,6 +82,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--patch-size", type=int, default=None, help="Default: 14, or 7 with --synthetic.")
     p.add_argument("--history-size", type=int, default=3)
     p.add_argument("--frameskip", type=int, default=5)
+    p.add_argument("--val-fraction", type=float, default=0.1, help="Share of episodes held out for validation (0 = none).")
+    p.add_argument("--val-split-seed", type=int, default=0, help="Fixes which episodes are held out, independent of --seed.")
+    p.add_argument("--val-batches", type=int, default=20, help="Validation batches evaluated after each epoch.")
     # Architecture / composition
     p.add_argument("--encoder", choices=["vit", "dinov2"], default="vit", help="Trainable ViT or frozen DINOv2 (DINO-WM).")
     p.add_argument("--dinov2-model", type=str, default="dinov2_vits14")
@@ -142,6 +148,38 @@ def _resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, boo
     return True, torch.float16, True
 
 
+@torch.no_grad()
+def validate(
+    model: JEPAWorldModel,
+    loader: DataLoader,
+    max_batches: int,
+    history_size: int,
+    img_size: int,
+    device: torch.device,
+    amp: tuple[bool, torch.dtype],
+) -> dict[str, float]:
+    """Mean one-step prediction loss and open-loop rollout MSE on held-out episodes."""
+    totals: dict[str, float] = {}
+    n = 0
+    with eval_mode(model):
+        for batch in loader:
+            if n >= max_batches:
+                break
+            pixels = batch["pixels"].to(device, non_blocking=True)
+            if pixels.dtype == torch.uint8:
+                pixels = gpu_normalize_pixels(pixels, img_size=img_size)
+            actions = batch["action"].to(device, non_blocking=True)
+            with torch.amp.autocast(device_type=device.type, dtype=amp[1], enabled=amp[0]):
+                emb = model.encode_pixels(pixels)
+                pred = model.predict(emb[:, :history_size], model.encode_actions(actions)[:, :history_size])
+                values = {"val_pred_loss": (pred.float() - emb[:, 1:].float()).pow(2).mean().item()}
+                values.update({f"val_{k}": v.item() for k, v in rollout_mse(model, pixels, actions).items()})
+            for k, v in values.items():
+                totals[k] = totals.get(k, 0.0) + v
+            n += 1
+    return {k: v / max(n, 1) for k, v in totals.items()}
+
+
 def _append_jsonl(path: Path, record: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
@@ -202,20 +240,29 @@ def main() -> None:
     use_amp, amp_dtype, use_scaler = _resolve_amp(args.amp, device)
 
     img_size, patch_size = args.img_size, args.patch_size
+    val_dataset = None
     if args.synthetic:
         dataset = SyntheticTrajectoryDataset(
             num_samples=256, num_steps=args.history_size + 1, img_size=img_size, action_dim=2, seed=args.seed
         )
+        if args.val_fraction > 0:
+            # A separately seeded set of trajectories stands in for held-out episodes.
+            val_dataset = SyntheticTrajectoryDataset(
+                num_samples=64, num_steps=args.history_size + 1, img_size=img_size, action_dim=2,
+                seed=args.val_split_seed + 1_000_003,
+            )  # fmt: skip
         action_dim = dataset.action_dim
         action_stats = None  # Synthetic actions are not normalized.
     else:
-        dataset = HDF5TrajectoryDataset(
-            args.data,
-            num_steps=args.history_size + 1,
-            frameskip=args.frameskip,
-            img_size=img_size,
-            return_uint8=(device.type == "cuda"),
-        )
+        hdf5 = {
+            "num_steps": args.history_size + 1, "frameskip": args.frameskip, "img_size": img_size,
+            "return_uint8": device.type == "cuda",
+        }  # fmt: skip
+        dataset = HDF5TrajectoryDataset(args.data, **hdf5)
+        if args.val_fraction > 0:
+            train_eps, val_eps = split_episodes(dataset.all_episodes, args.val_fraction, args.val_split_seed)
+            dataset = HDF5TrajectoryDataset(args.data, episodes=train_eps, **hdf5)
+            val_dataset = HDF5TrajectoryDataset(args.data, episodes=val_eps, **hdf5)
         action_dim = dataset.action_dim
         # Planners output normalized actions; evaluation needs these (A_raw,) stats to undo that.
         action_stats = {"mean": dataset.act_mean, "std": dataset.act_std}
@@ -236,6 +283,13 @@ def main() -> None:
         pin_memory=(device.type == "cuda"),
         persistent_workers=(num_workers > 0),
     )
+
+    val_loader = None
+    if val_dataset is not None:
+        val_loader = DataLoader(
+            val_dataset, batch_size=min(args.batch_size, len(val_dataset)), shuffle=False, drop_last=False,
+            num_workers=num_workers, pin_memory=(device.type == "cuda"),
+        )  # fmt: skip
 
     if args.encoder == "dinov2":
         encoder = FrozenDINOv2Encoder(model_name=args.dinov2_model, img_size=img_size)
@@ -428,6 +482,14 @@ def main() -> None:
                 _append_jsonl(metrics_path, epoch_record)
             if wandb_run is not None:
                 wandb_run.log(epoch_record, step=global_step)
+        if val_loader is not None:
+            val = validate(model, val_loader, args.val_batches, args.history_size, img_size, device, (use_amp, amp_dtype))
+            roll_str += " | " + " ".join(f"{k}={v:.4f}" for k, v in val.items())
+            val_record = {"epoch": epoch, "step": global_step, **{k: round(v, 6) for k, v in val.items()}}
+            if metrics_path is not None:
+                _append_jsonl(metrics_path, val_record)
+            if wandb_run is not None:
+                wandb_run.log(val_record, step=global_step)
         print(f"epoch {epoch:02d} done in {dt:.1f}s{roll_str}")
 
         if args.save_dir:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import torch
 from torch.utils.data import Dataset
 
@@ -49,8 +51,27 @@ class SyntheticTrajectoryDataset(Dataset):
         return {"pixels": torch.stack(frames, dim=0), "action": acts}
 
 
+def split_episodes(episode_ids: Collection[int], val_fraction: float, seed: int = 0) -> tuple[list[int], list[int]]:
+    """Split episode ids into (train, val) at random, keeping at least one episode on each side.
+
+    Splitting by episode rather than by window keeps overlapping windows of one trajectory from
+    landing on both sides, so validation measures generalization to unseen trajectories.
+    """
+    ids = sorted(int(i) for i in episode_ids)
+    if not 0 < val_fraction < 1 or len(ids) < 2:
+        raise ValueError(f"Need 0 < val_fraction < 1 and at least 2 episodes, got {val_fraction} and {len(ids)}")
+    order = torch.randperm(len(ids), generator=torch.Generator().manual_seed(seed)).tolist()
+    n_val = min(len(ids) - 1, max(1, round(val_fraction * len(ids))))
+    val = sorted(ids[i] for i in order[:n_val])
+    return sorted(set(ids) - set(val)), val
+
+
 class HDF5TrajectoryDataset(Dataset):
     """Standard HDF5 trajectory dataset compatible with LeWM / stable-worldmodel `*_c1.h5` files.
+
+    Args:
+        episodes: Optional episode ids to keep (e.g. one side of `split_episodes`). Action statistics
+            are always computed over the whole file, so train and validation sets normalize alike.
 
     Requires optional `[wm]` extras (`h5py`, `hdf5plugin`, `numpy`).
     """
@@ -62,6 +83,7 @@ class HDF5TrajectoryDataset(Dataset):
         frameskip: int = 5,
         img_size: int = 224,
         return_uint8: bool = False,
+        episodes: Collection[int] | None = None,
     ):
         super().__init__()
         import h5py
@@ -78,6 +100,7 @@ class HDF5TrajectoryDataset(Dataset):
         with h5py.File(path, "r") as f:
             ep_key = "episode_idx" if "episode_idx" in f else "ep_idx"
             ep = f[ep_key][:]
+            self.all_episodes = np.unique(ep)
             step = f["step_idx"][:]
             actions = f["action"][:]
             valid = actions[~np.isnan(actions).any(axis=-1)]
@@ -90,6 +113,8 @@ class HDF5TrajectoryDataset(Dataset):
             span = num_steps * frameskip - 1
             idx = np.arange(max(0, len(ep) - span))
             ok = (ep[idx + span] == ep[idx]) & (step[idx + span] == step[idx] + span)
+            if episodes is not None:
+                ok &= np.isin(ep[idx], np.asarray(list(episodes)))
             self.indices = idx[ok]
             if len(self.indices) == 0:
                 raise ValueError(f"{path} has no episode with {num_steps * frameskip} consecutive steps")
