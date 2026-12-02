@@ -158,13 +158,19 @@ def test_train_wm_holds_out_episodes_and_logs_validation(monkeypatch, tmp_path):
         _train(monkeypatch, train_wm, *resume)
 
 
-def test_dino_wm_command_keeps_raw_patches(monkeypatch):
-    # Read the command from the README, so the documented flags cannot drift from this check.
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-    command = next(x for x in readme.splitlines() if x.startswith("python recipes/train_wm.py") and "dinov2" in x)
-    monkeypatch.setattr(sys, "argv", command.split()[1:])
-    args = _load_recipe("train_wm").parse_args()
-    assert (args.pool, args.no_projector, args.reg, args.embed_dim) == (1, True, "none", 384)
+def test_dino_wm_commands_keep_raw_patches(monkeypatch):
+    # Read the documented commands, so the flags in the docs cannot drift from this check: the
+    # full command in the train_wm.py docstring and the one in the README's methods table.
+    root = Path(__file__).resolve().parents[1]
+    docstring = (root / "recipes" / "train_wm.py").read_text(encoding="utf-8")
+    full = next(x.strip() for x in docstring.splitlines() if x.strip().startswith("python recipes/train_wm.py") and "dinov2" in x)
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    row = next(x for x in readme.splitlines() if x.startswith("| DINO-WM"))
+    table = next(cell.strip().strip("`") for cell in row.split("|") if cell.strip().startswith("`train_wm.py"))
+    for command in (full.split()[1:], ["train_wm.py", *table.split()[1:], "--synthetic"]):
+        monkeypatch.setattr(sys, "argv", command)
+        args = _load_recipe("train_wm").parse_args()
+        assert (args.encoder, args.pool, args.no_projector, args.reg, args.embed_dim) == ("dinov2", 1, True, "none", 384)
 
 
 
