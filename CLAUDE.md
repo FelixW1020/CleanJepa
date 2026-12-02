@@ -8,7 +8,7 @@ in [ROADMAP.md](ROADMAP.md). The notes below only add how Claude works in this r
 ## Before starting work
 
 - Place the request on the roadmap. If it belongs to a later milestone than the current one (M2:
-  the one-epoch PushT end-to-end check), say so and ask before building it. Later milestones are planned work,
+  readable performance), say so and ask before building it. Later milestones are planned work,
   not rejected work.
 - Prefer making existing building blocks faster, smaller, or more reusable over adding new surface.
 
