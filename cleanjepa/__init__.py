@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-# Acceleration and distributed training
+# Acceleration
 from cleanjepa.accel import (
-    all_gather_with_grad,
-    cleanup_distributed,
     enable_determinism,
     enable_fast_math,
     gpu_normalize_pixels,
-    init_distributed,
     make_adamw,
     maybe_compile,
 )
@@ -19,6 +16,9 @@ from cleanjepa.checkpoint import CHECKPOINT_FORMAT, build_world_model, load_worl
 
 # Data
 from cleanjepa.data import HDF5TrajectoryDataset, ToyTrajectoryDataset, split_episodes
+
+# Distributed training
+from cleanjepa.distributed import all_gather_with_grad, cleanup_distributed, init_distributed
 
 # Evaluation
 from cleanjepa.evaluation import (
@@ -60,13 +60,10 @@ from cleanjepa.utils import eval_mode
 __version__ = "0.1.0"
 
 __all__ = [
-    # Acceleration and distributed training
-    "all_gather_with_grad",
-    "cleanup_distributed",
+    # Acceleration
     "enable_determinism",
     "enable_fast_math",
     "gpu_normalize_pixels",
-    "init_distributed",
     "make_adamw",
     "maybe_compile",
     # Checkpoints
@@ -77,6 +74,10 @@ __all__ = [
     "HDF5TrajectoryDataset",
     "ToyTrajectoryDataset",
     "split_episodes",
+    # Distributed training
+    "all_gather_with_grad",
+    "cleanup_distributed",
+    "init_distributed",
     # Evaluation
     "effective_rank",
     "latent_diagnostics",
