@@ -12,7 +12,7 @@ Multi-GPU example (4 GPUs, global batch 128):
   torchrun --nproc_per_node 4 recipes/train_wm.py --data /path/to/pusht_c1.h5 --batch-size 128 --save-dir runs/pusht_ddp
 
 Examples:
-  # Instant synthetic smoke test on CPU/GPU
+  # Instant smoke test on the toy square world (cleanjepa.data.toy), generated in memory
   python recipes/train_wm.py --synthetic --epochs 2
 
   # Original LeWM (CLS + direct + SIGReg) with bf16 AMP and checkpointing
@@ -64,7 +64,7 @@ from cleanjepa import (
 )
 from cleanjepa._utils import eval_mode
 from cleanjepa.checkpoint import CHECKPOINT_FORMAT, check_format
-from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset, split_episodes
+from cleanjepa.data import HDF5TrajectoryDataset, ToyTrajectoryDataset, split_episodes
 
 # Settings that may differ when resuming, because they do not change the experiment. The dataset file
 # may move; its action statistics and number of steps per epoch are compared instead.
@@ -89,9 +89,9 @@ def parse_args() -> argparse.Namespace:
     # Data
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--data", type=str, default=None, help="Path to HDF5 trajectory file (e.g. pusht_c1.h5).")
-    source.add_argument("--synthetic", action="store_true", help="Use fast synthetic moving-square dataset.")
-    p.add_argument("--img-size", type=int, default=None, help="Default: 224, or 56 with --synthetic.")
-    p.add_argument("--patch-size", type=int, default=None, help="Default: 14, or 7 with --synthetic.")
+    source.add_argument("--synthetic", action="store_true", help="Use the toy square world, generated in memory.")
+    p.add_argument("--img-size", type=int, default=None, help="Default: 224, or 16 with --synthetic.")
+    p.add_argument("--patch-size", type=int, default=None, help="Default: 14, or 4 with --synthetic.")
     p.add_argument("--history-size", type=int, default=3)
     p.add_argument("--frameskip", type=int, default=5)
     p.add_argument("--val-fraction", type=float, default=0.1, help="Share of episodes held out for validation (0 = none).")
@@ -140,9 +140,9 @@ def parse_args() -> argparse.Namespace:
 
     # Resolve defaults here so that checkpoints record the values that were actually used.
     if args.img_size is None:
-        args.img_size = 56 if args.synthetic else 224
+        args.img_size = 16 if args.synthetic else 224
     if args.patch_size is None:
-        args.patch_size = 7 if args.synthetic else 14
+        args.patch_size = 4 if args.synthetic else 14
     if args.reg_weight is None:
         args.reg_weight = DEFAULT_REG_WEIGHT[args.reg]
     return args
@@ -234,6 +234,9 @@ def check_resume(
         if saved != current:
             raise SystemExit(f"--resume mismatch: checkpoint has {key}={saved!r}, but this run has {key}={current!r}.")
 
+    if args.synthetic and "format" not in ckpt:
+        # Synthetic runs saved before checkpoints had a format version used another moving-square dataset.
+        raise SystemExit("--resume mismatch: this synthetic checkpoint predates the toy world that --synthetic now uses.")
     saved_steps = ckpt.get("steps_per_epoch", steps_per_epoch)
     if saved_steps != steps_per_epoch:
         raise SystemExit(f"--resume mismatch: checkpoint has {saved_steps} steps per epoch, this run has {steps_per_epoch}.")
@@ -275,16 +278,14 @@ def main() -> None:
     img_size, patch_size = args.img_size, args.patch_size
     val_dataset = None
     if args.synthetic:
-        dataset = SyntheticTrajectoryDataset(
-            num_samples=256, num_steps=args.history_size + 1, img_size=img_size, action_dim=2, seed=args.seed
-        )
+        # Toy-world episodes of history_size + 1 frames: float pixels in [0, 1] fed to the encoder
+        # as they are (no ImageNet normalization) and raw actions in [-1, 1]. --frameskip is unused.
+        toy = {"episode_len": args.history_size + 1, "size": img_size}
+        dataset = ToyTrajectoryDataset(num_episodes=256, seed=args.seed, **toy)
         if args.val_fraction > 0:
-            # A separately seeded set of trajectories stands in for held-out episodes.
-            val_dataset = SyntheticTrajectoryDataset(
-                num_samples=64, num_steps=args.history_size + 1, img_size=img_size, action_dim=2,
-                seed=args.val_split_seed + 1_000_003,
-            )  # fmt: skip
-        action_dim = dataset.action_dim
+            # A separately seeded set of episodes stands in for held-out episodes.
+            val_dataset = ToyTrajectoryDataset(num_episodes=64, seed=args.val_split_seed + 1_000_003, **toy)
+        action_dim = 2
         action_stats = None  # Synthetic actions are not normalized.
     else:
         hdf5 = {

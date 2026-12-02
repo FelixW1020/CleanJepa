@@ -1,4 +1,7 @@
-"""Trajectory datasets for JEPA world models (HDF5 compatible with LeWM + synthetic smoke dataset)."""
+"""HDF5 trajectory dataset for JEPA world models (LeWM format) and episode splits.
+
+The synthetic world for smoke tests and sanity checks is the toy square world in `cleanjepa.data.toy`.
+"""
 
 from __future__ import annotations
 
@@ -9,46 +12,6 @@ from torch.utils.data import Dataset
 
 # Re-exported from here for older imports; one definition keeps CPU and GPU normalization identical.
 from cleanjepa.accel import IMAGENET_MEAN, IMAGENET_STD
-
-
-class SyntheticTrajectoryDataset(Dataset):
-    """Fast synthetic moving-square trajectories for zero-download smoke tests and debugging."""
-
-    def __init__(
-        self,
-        num_samples: int = 256,
-        num_steps: int = 4,
-        img_size: int = 56,
-        action_dim: int = 2,
-        seed: int = 0,
-    ):
-        super().__init__()
-        self.num_samples = num_samples
-        self.num_steps = num_steps
-        self.img_size = img_size
-        self.action_dim = action_dim
-
-        g = torch.Generator().manual_seed(seed)
-        self.starts = torch.rand(num_samples, 2, generator=g) * 0.6 + 0.2
-        self.actions = (torch.rand(num_samples, num_steps, action_dim, generator=g) * 2.0 - 1.0) * 0.15
-
-    def __len__(self) -> int:
-        return self.num_samples
-
-    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
-        pos = self.starts[idx].clone()
-        acts = self.actions[idx]
-        frames = []
-        s = self.img_size
-        radius = max(2, s // 10)
-        for t in range(self.num_steps):
-            img = torch.zeros(3, s, s, dtype=torch.float32)
-            cx = int((pos[0].item()) * (s - 2 * radius)) + radius
-            cy = int((pos[1].item()) * (s - 2 * radius)) + radius
-            img[0, cy - radius : cy + radius, cx - radius : cx + radius] = 1.0
-            frames.append(img)
-            pos = (pos + acts[t, :2]).clamp(0.05, 0.95)
-        return {"pixels": torch.stack(frames, dim=0), "action": acts}
 
 
 def split_episodes(episode_ids: Collection[int], val_fraction: float, seed: int = 0) -> tuple[list[int], list[int]]:

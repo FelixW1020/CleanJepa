@@ -14,7 +14,9 @@ rounding to whole pixels. Rounding means a frame pins `pos` down to within half 
 `0.5 / (size - square)` per axis (1/24 at the defaults).
 
 This is a sanity-check world for the LeWM-style pipeline (`recipes/toy_data.py`,
-`recipes/train_wm.py`, `recipes/probe_wm.py`, `recipes/eval_toy.py`), not a benchmark.
+`recipes/train_wm.py`, `recipes/probe_wm.py`, `recipes/eval_toy.py`), not a benchmark. It is also
+the synthetic data of `train_wm.py --synthetic`, `demo_manifold.py`, and the I-JEPA and V-JEPA
+recipes without `--data`.
 """
 
 from __future__ import annotations
@@ -115,8 +117,9 @@ class ToyTrajectoryDataset(Dataset):
     """Random-action episodes of the toy square world, one episode per item.
 
     Each item is a dict with `pixels` (T, 3, H, W) float in [0, 1] (not ImageNet-normalized),
-    `action` (T, 2) raw actions in [-1, 1], and `pos` (T, 2). For training with `train_wm.py`,
-    export the episodes to HDF5 with `recipes/toy_data.py`.
+    `action` (T, 2) raw actions in [-1, 1], and `pos` (T, 2). `train_wm.py --synthetic` trains on
+    it directly; for normalized actions and planning (`eval_toy.py`), export the episodes to HDF5
+    with `recipes/toy_data.py`.
 
     Args:
         num_episodes: Number of episodes E.

@@ -42,7 +42,7 @@ from cleanjepa import (
     maybe_compile,
     run_metadata,
 )
-from cleanjepa.data import SyntheticTrajectoryDataset
+from cleanjepa.data import ToyTrajectoryDataset
 from cleanjepa.models.vit import TransformerBlock
 
 RESUME_FREE_ARGS = {"resume", "save_dir", "compile", "num_workers"}
@@ -142,10 +142,10 @@ class FrameDataset(Dataset):
 
 
 class SquareFrames(Dataset):
-    """First frames of the synthetic moving-square trajectories, as uint8 (H, W, 3)."""
+    """First frames of toy square-world episodes (`cleanjepa.data.toy`), as uint8 (H, W, 3)."""
 
     def __init__(self, n: int, img_size: int, seed: int):
-        self.data = SyntheticTrajectoryDataset(num_samples=n, num_steps=1, img_size=img_size, seed=seed)
+        self.data = ToyTrajectoryDataset(num_episodes=n, episode_len=1, size=img_size, seed=seed)
 
     def __len__(self) -> int:
         return len(self.data)

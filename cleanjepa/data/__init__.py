@@ -9,13 +9,11 @@ from cleanjepa.data.toy import (
 )
 from cleanjepa.data.trajectory import (
     HDF5TrajectoryDataset,
-    SyntheticTrajectoryDataset,
     split_episodes,
 )
 
 __all__ = [
     "HDF5TrajectoryDataset",
-    "SyntheticTrajectoryDataset",
     "ToyTrajectoryDataset",
     "generate_episodes",
     "oracle_action",

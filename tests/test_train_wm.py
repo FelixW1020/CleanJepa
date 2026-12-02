@@ -20,6 +20,7 @@ from helpers import (
 )
 
 from cleanjepa.checkpoint import CHECKPOINT_FORMAT, load_world_model
+from cleanjepa.data import ToyTrajectoryDataset, render
 
 
 def test_train_resume_compiled_and_save_action_stats(monkeypatch, tmp_path):
@@ -85,6 +86,35 @@ def test_resume_treats_old_sigreg_checkpoints_as_hermite(monkeypatch, tmp_path):
     _train(monkeypatch, train_wm, *args, "--resume", str(path), "--save-dir", str(tmp_path / "new"))
     assert (tmp_path / "new" / "epoch_02.pt").exists()
 
+    # Synthetic checkpoints without a format version trained on the older moving-square dataset.
+    del ckpt["format"]
+    torch.save(ckpt, path)
+    with pytest.raises(SystemExit, match="predates the toy world"):
+        _train(monkeypatch, train_wm, *args, "--resume", str(path), "--save-dir", str(tmp_path / "newer"))
+
+
+def test_synthetic_trains_on_the_toy_world(monkeypatch, tmp_path):
+    train_wm = _load_recipe("train_wm")
+    made = []
+
+    class Recorded(ToyTrajectoryDataset):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            made.append((kwargs, self))
+
+    monkeypatch.setattr(train_wm, "ToyTrajectoryDataset", Recorded)
+    _train(monkeypatch, train_wm, "--synthetic", "--epochs", "1", "--seed", "5", "--save-dir", str(tmp_path))
+    # history_size 3 -> 4-frame episodes at the TINY_TRAIN_ARGS image size; validation is seeded apart.
+    assert [kwargs for kwargs, _ in made] == [
+        {"num_episodes": 256, "seed": 5, "episode_len": 4, "size": 28},
+        {"num_episodes": 64, "seed": 1_000_003, "episode_len": 4, "size": 28},
+    ]
+    train = made[0][1]
+    assert torch.equal(train[7]["pixels"], render(train.pos[7], 28))  # Float frames in [0, 1].
+    ckpt = torch.load(tmp_path / "epoch_01.pt", map_location="cpu")
+    assert ckpt["args"]["synthetic"] and ckpt["action_stats"] is None
+    assert ckpt["model"]["action_encoder.net.0.weight"].shape[1] == 2
+
 
 def test_save_dir_keeps_runs_separate(monkeypatch, tmp_path):
     train_wm = _load_recipe("train_wm")
@@ -110,7 +140,7 @@ def test_synthetic_keeps_explicit_sizes_and_data_sources_are_exclusive(monkeypat
         args = train_wm.parse_args()
         return args.img_size, args.patch_size
 
-    assert parse("--synthetic") == (56, 7)
+    assert parse("--synthetic") == (16, 4)  # The toy world: 16 px frames, a 4 px square.
     assert parse("--synthetic", "--img-size", "224", "--patch-size", "14") == (224, 14)
     assert parse("--data", "x.h5") == (224, 14)
     for argv in (["--synthetic", "--data", "x.h5"], []):

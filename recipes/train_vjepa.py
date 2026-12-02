@@ -39,7 +39,7 @@ from cleanjepa import (
     maybe_compile,
     run_metadata,
 )
-from cleanjepa.data import HDF5TrajectoryDataset, SyntheticTrajectoryDataset
+from cleanjepa.data import HDF5TrajectoryDataset, ToyTrajectoryDataset
 from cleanjepa.models.vit import TransformerBlock
 
 RESUME_FREE_ARGS = {"resume", "save_dir", "compile", "num_workers"}
@@ -147,7 +147,7 @@ def main() -> None:
     if args.data:
         dataset = HDF5TrajectoryDataset(args.data, num_steps=args.num_frames, frameskip=args.frameskip, img_size=args.img_size)
     else:
-        dataset = SyntheticTrajectoryDataset(num_samples=512, num_steps=args.num_frames, img_size=args.img_size, seed=args.seed)
+        dataset = ToyTrajectoryDataset(num_episodes=512, episode_len=args.num_frames, size=args.img_size, seed=args.seed)
     shuffle_rng = torch.Generator()
     loader = DataLoader(dataset, batch_size=args.batch_size, sampler=RandomSampler(dataset, generator=shuffle_rng),
                         drop_last=True, num_workers=args.num_workers if args.data else 0, generator=torch.Generator())  # fmt: skip

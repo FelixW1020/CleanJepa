@@ -1,7 +1,7 @@
 """One-command visual JEPA demo ("Shakespeare for JEPA").
 
 Trains a small LeWM (SIGReg) world model vs. an unregularized JEPA baseline on the
-zero-download 2D moving-agent dataset, projects a 20x20 spatial state grid into 2D
+zero-download toy square world (`cleanjepa.data.toy`), projects a 20x20 spatial state grid into 2D
 latent space via PCA, and renders a 3-panel figure showing:
   (a) Emergent 2D latent manifold learned by LeWM (no position labels),
   (b) The same projection without anti-collapse regularization. Each panel is scaled separately, so
@@ -35,17 +35,7 @@ from cleanjepa import (
     latent_diagnostics,
     make_adamw,
 )
-from cleanjepa.data import SyntheticTrajectoryDataset
-
-
-def render_agent_frame(x: float, y: float, img_size: int = 56) -> torch.Tensor:
-    """Render a single (3, H, W) frame of the 2D moving-agent environment at (x, y) in [0, 1]^2."""
-    radius = max(2, img_size // 10)
-    img = torch.zeros(3, img_size, img_size, dtype=torch.float32)
-    cx = int(x * (img_size - 2 * radius)) + radius
-    cy = int(y * (img_size - 2 * radius)) + radius
-    img[0, cy - radius : cy + radius, cx - radius : cx + radius] = 1.0
-    return img
+from cleanjepa.data import ToyTrajectoryDataset, render, step
 
 
 def train_model(
@@ -54,6 +44,7 @@ def train_model(
     epochs: int,
     batch_size: int,
     img_size: int,
+    patch_size: int,
     embed_dim: int,
     seed: int,
     device: torch.device,
@@ -62,9 +53,7 @@ def train_model(
     if device.type == "cuda":
         torch.cuda.manual_seed_all(seed)
 
-    ds = SyntheticTrajectoryDataset(
-        num_samples=num_samples, num_steps=4, img_size=img_size, action_dim=2, seed=seed
-    )
+    ds = ToyTrajectoryDataset(num_episodes=num_samples, episode_len=4, size=img_size, seed=seed)
     loader = DataLoader(
         ds,
         batch_size=min(batch_size, len(ds)),
@@ -73,7 +62,7 @@ def train_model(
         pin_memory=(device.type == "cuda"),
     )
 
-    enc = ViTEncoder(img_size=img_size, patch_size=7, embed_dim=embed_dim, depth=4, heads=4)
+    enc = ViTEncoder(img_size=img_size, patch_size=patch_size, embed_dim=embed_dim, depth=4, heads=4)
     wm = JEPAWorldModel(
         encoder=enc,
         action_dim=2,
@@ -152,7 +141,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--num-samples", type=int, default=4096)
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=128)
-    p.add_argument("--img-size", type=int, default=56)
+    p.add_argument("--img-size", type=int, default=16)
+    p.add_argument("--patch-size", type=int, default=4)
     p.add_argument("--embed-dim", type=int, default=64)
     p.add_argument("--grid", type=int, default=20, help="Spatial state grid resolution GxG.")
     p.add_argument("--seed", type=int, default=42)
@@ -175,14 +165,14 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[CleanJepa Demo] device={device} samples={args.num_samples} epochs={args.epochs}")
 
-    wm_lewm = train_model(True, args.num_samples, args.epochs, args.batch_size, args.img_size, args.embed_dim, args.seed, device)
-    wm_noreg = train_model(False, args.num_samples, args.epochs, args.batch_size, args.img_size, args.embed_dim, args.seed, device)
+    sizes = (args.img_size, args.patch_size, args.embed_dim)
+    wm_lewm = train_model(True, args.num_samples, args.epochs, args.batch_size, *sizes, args.seed, device)
+    wm_noreg = train_model(False, args.num_samples, args.epochs, args.batch_size, *sizes, args.seed, device)
 
     G = args.grid
     coords = np.linspace(0.12, 0.88, G)
-    grid_frames = [render_agent_frame(float(gx), float(gy), args.img_size) for gy in coords for gx in coords]
     grid_xy = np.array([(gx, gy) for gy in coords for gx in coords])
-    grid_px = torch.stack(grid_frames, dim=0).unsqueeze(1).to(device)  # (G*G, 1, 3, H, W)
+    grid_px = render(torch.tensor(grid_xy, dtype=torch.float32), args.img_size).unsqueeze(1).to(device)  # (G*G, 1, 3, H, W)
 
     with torch.no_grad():
         z_lewm = wm_lewm.encode_pixels(grid_px).squeeze(1)
@@ -198,22 +188,18 @@ def main() -> None:
         p_lewm = p_lewm_t.cpu().numpy()
         p_noreg = p_noreg_t.cpu().numpy()
 
-    # 6 held-out 5-step open-loop rollout trajectories
+    # 6 held-out 5-step open-loop rollout trajectories, each repeating one action in [-1, 1]^2
     starts = [(0.20, 0.22), (0.78, 0.22), (0.22, 0.78), (0.76, 0.76), (0.50, 0.20), (0.22, 0.50)]
-    vels = [(0.11, 0.08), (-0.10, 0.09), (0.10, -0.09), (-0.11, -0.08), (0.04, 0.12), (0.12, -0.03)]
+    actions = [(0.7, 0.5), (-0.7, 0.6), (0.7, -0.6), (-0.7, -0.5), (0.3, 0.8), (0.8, -0.2)]
     rollout_paths = []
     with torch.no_grad():
-        for s_xy, v_xy in zip(starts, vels, strict=True):
-            pos = torch.tensor(s_xy, dtype=torch.float32)
-            frames = [render_agent_frame(pos[0].item(), pos[1].item(), args.img_size)]
-            acts = []
-            for _ in range(5):
-                a = torch.tensor(v_xy, dtype=torch.float32)
-                acts.append(a)
-                pos = (pos + a).clamp(0.08, 0.92)
-                frames.append(render_agent_frame(pos[0].item(), pos[1].item(), args.img_size))
-            px_seq = torch.stack(frames, dim=0).unsqueeze(0).to(device)
-            act_seq = torch.stack(acts, dim=0).unsqueeze(0).to(device)
+        for s_xy, a_xy in zip(starts, actions, strict=True):
+            pos = [torch.tensor(s_xy)]
+            act = torch.tensor(a_xy).expand(5, 2)  # (5, 2)
+            for t in range(5):
+                pos.append(step(pos[-1], act[t]))
+            px_seq = render(torch.stack(pos), args.img_size).unsqueeze(0).to(device)  # (1, 6, 3, H, W)
+            act_seq = act.unsqueeze(0).to(device)  # (1, 5, 2)
             gt_z = wm_lewm.encode_pixels(px_seq).squeeze(0)
             pred_z = wm_lewm.rollout(gt_z[:1].unsqueeze(0), act_seq).squeeze(0)
             gt_2d = ((gt_z.float() - mean_l) @ basis_l).cpu().numpy()

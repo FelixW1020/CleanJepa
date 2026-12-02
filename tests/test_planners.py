@@ -5,15 +5,9 @@ import torch
 from helpers import TINY_MODEL, _AdditiveModel, _planners, _tiny_encoder
 
 from cleanjepa import CEMSolver, GradientPlanner, JEPAWorldModel, MPPISolver
-from cleanjepa.data import SyntheticTrajectoryDataset
 
 
-def test_cem_planner_and_synthetic_dataset():
-    ds = SyntheticTrajectoryDataset(num_samples=8, num_steps=4, img_size=28, action_dim=2)
-    sample = ds[0]
-    assert sample["pixels"].shape == (4, 3, 28, 28)
-    assert sample["action"].shape == (4, 2)
-
+def test_planner_output_shapes():
     enc = _tiny_encoder()
     model = JEPAWorldModel(
         enc,

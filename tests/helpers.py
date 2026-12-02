@@ -6,9 +6,10 @@ import sys
 from pathlib import Path
 
 import torch
+from torch.utils.data import Dataset
 
 from cleanjepa import CEMSolver, GradientPlanner, MPPISolver, ViTEncoder
-from cleanjepa.data import SyntheticTrajectoryDataset
+from cleanjepa.data import ToyTrajectoryDataset
 
 
 def _tiny_encoder():
@@ -29,7 +30,7 @@ TINY_TRAIN_ARGS = [
 ]  # fmt: skip
 
 
-class _NormalizedDataset(SyntheticTrajectoryDataset):
+class _NormalizedDataset(Dataset):
     """Stands in for HDF5TrajectoryDataset (including its action stats) without h5py."""
 
     act_mean = torch.tensor([1.0, 2.0])
@@ -38,9 +39,19 @@ class _NormalizedDataset(SyntheticTrajectoryDataset):
     all_episodes = list(range(16))
 
     def __init__(self, path, num_steps, frameskip, img_size, return_uint8, episodes=None):
-        # One sample per episode. Two raw action dimensions per frame; the square uses the first two.
+        # One toy episode per episode id; each step repeats its 2-D action frameskip times, like
+        # the (T, frameskip * A) action blocks of the HDF5 dataset.
         n = 16 if episodes is None else len(episodes)
-        super().__init__(num_samples=n, num_steps=num_steps, img_size=img_size, action_dim=2 * frameskip)
+        self.toy = ToyTrajectoryDataset(num_episodes=n, episode_len=num_steps, size=img_size)
+        self.frameskip = frameskip
+        self.action_dim = 2 * frameskip
+
+    def __len__(self):
+        return len(self.toy)
+
+    def __getitem__(self, i):
+        item = self.toy[i]
+        return {"pixels": item["pixels"], "action": item["action"].repeat(1, self.frameskip)}
 
 
 class _FakeCompiled(torch.nn.Module):
