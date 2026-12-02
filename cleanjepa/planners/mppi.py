@@ -20,6 +20,8 @@ class MPPISolver:
         temperature: Softmax temperature lambda (smaller -> greedier toward lowest cost).
         noise_std: Sampling standard deviation for action perturbations.
         action_clip: Optional symmetric bound [-action_clip, action_clip] on sampled actions.
+        control_cost: Weight gamma of the information-theoretic MPPI control term
+            gamma * sum_t mean_t . noise_t / noise_std^2 (Williams et al., 2017). 0 disables it.
     """
 
     def __init__(
@@ -31,6 +33,7 @@ class MPPISolver:
         temperature: float = 0.5,
         noise_std: float = 1.0,
         action_clip: float | None = None,
+        control_cost: float = 0.0,
     ):
         self.model = model
         self.horizon = horizon
@@ -39,6 +42,7 @@ class MPPISolver:
         self.temperature = temperature
         self.noise_std = noise_std
         self.action_clip = action_clip
+        self.control_cost = control_cost
 
     @torch.no_grad()
     def plan(
@@ -70,6 +74,10 @@ class MPPISolver:
                 rollout_emb = self.model.rollout(init_flat, act_seq)
                 rollout_emb = rollout_emb.reshape(B, S, *rollout_emb.shape[1:])
                 costs = self.model.goal_cost(rollout_emb, goal_emb)  # (B, S)
+                if self.control_cost:
+                    # Penalizes samples whose noise pushes along the current mean, as in IT-MPPI.
+                    control = (mean.unsqueeze(1) * noise).sum(dim=(2, 3)) / self.noise_std**2
+                    costs = costs + self.control_cost * control
 
                 # Shift costs by min for numerical stability
                 shifted = costs - costs.min(dim=1, keepdim=True).values
