@@ -31,8 +31,6 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import json
-import math
 import time
 from pathlib import Path
 
@@ -65,6 +63,14 @@ from cleanjepa import (
 )
 from cleanjepa.checkpoint import CHECKPOINT_FORMAT, check_format
 from cleanjepa.data import HDF5TrajectoryDataset, ToyTrajectoryDataset, split_episodes
+from cleanjepa.training import (
+    append_jsonl,
+    prepare_save_dir,
+    resolve_amp,
+    resume_mismatches,
+    seed_epoch,
+    warmup_cosine,
+)
 
 # Settings that may differ when resuming, because they do not change the experiment. The dataset file
 # may move; its action statistics and number of steps per epoch are compared instead.
@@ -148,21 +154,6 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def _resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, bool]:
-    """Return (use_amp, amp_dtype, use_grad_scaler) with safe CPU fallback."""
-    if amp == "none":
-        # The dtype is unused while autocast is disabled, but PyTorch 2.1 rejects anything other than
-        # bfloat16 for CPU autocast even then.
-        return False, torch.bfloat16, False
-    if amp == "bf16":
-        return True, torch.bfloat16, False
-    # fp16 requires CUDA for GradScaler; fall back to bf16 on CPU
-    if device.type != "cuda":
-        print("[CleanJepa] --amp fp16 is only supported on CUDA; falling back to bf16 on CPU.")
-        return True, torch.bfloat16, False
-    return True, torch.float16, True
-
-
 class WorldModelStep(nn.Module):
     """One training forward pass. DDP synchronizes gradients only through a module's forward()."""
 
@@ -209,12 +200,6 @@ def validate(
     return {k: v / max(n, 1) for k, v in totals.items()}
 
 
-def _append_jsonl(path: Path, record: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
-
-
 def check_resume(
     ckpt: dict,
     args: argparse.Namespace,
@@ -222,17 +207,11 @@ def check_resume(
     steps_per_epoch: int,
     data_fingerprint: dict[str, object] | None = None,
 ) -> None:
-    """Refuse to resume if any setting or dataset property would change the experiment.
-
-    Most mismatches would not crash: the optimizer state silently overrides a new --lr, and a new
-    --epochs reshapes the LR schedule that is already in progress.
-    """
-    for key, current in vars(args).items():
-        if key in RESUME_FREE_ARGS or REG_ARGS.get(key, args.reg) != args.reg:
-            continue
-        saved = ckpt["args"].get(key, LEGACY_ARGS.get(key, "<not recorded>"))
-        if saved != current:
-            raise SystemExit(f"--resume mismatch: checkpoint has {key}={saved!r}, but this run has {key}={current!r}.")
+    """Refuse to resume if any setting or dataset property would change the experiment."""
+    mismatches = resume_mismatches(ckpt["args"], vars(args), RESUME_FREE_ARGS, LEGACY_ARGS, REG_ARGS, args.reg)
+    if mismatches:
+        key, saved, current = mismatches[0]
+        raise SystemExit(f"--resume mismatch: checkpoint has {key}={saved!r}, but this run has {key}={current!r}.")
 
     if args.synthetic and "format" not in ckpt:
         # Synthetic runs saved before checkpoints had a format version used another moving-square dataset.
@@ -249,18 +228,6 @@ def check_resume(
         raise SystemExit(f"--resume mismatch: the dataset file changed ({saved_print} != {data_fingerprint}).")
 
 
-def prepare_save_dir(save_dir: Path, resume: str | None, global_step: int) -> None:
-    """Keep each run's outputs separate, and drop rows that a resumed run will log again."""
-    metrics = save_dir / "metrics.jsonl"
-    if resume is not None and Path(resume).resolve().parent == save_dir.resolve():
-        if metrics.exists():
-            rows = [line for line in metrics.read_text(encoding="utf-8").splitlines() if line.strip()]
-            kept = [line for line in rows if json.loads(line)["step"] <= global_step]
-            metrics.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
-    elif metrics.exists() or any(save_dir.glob("epoch_*.pt")):
-        raise SystemExit(f"--save-dir {save_dir} already contains another run. Use a new directory.")
-
-
 def main() -> None:
     args = parse_args()
     torch.manual_seed(args.seed)
@@ -273,7 +240,7 @@ def main() -> None:
     if args.batch_size % world_size:
         raise SystemExit(f"--batch-size {args.batch_size} must be divisible by the {world_size} ranks.")
     rank_batch = args.batch_size // world_size
-    use_amp, amp_dtype, use_scaler = _resolve_amp(args.amp, device)
+    use_amp, amp_dtype, use_scaler = resolve_amp(args.amp, device)
 
     img_size, patch_size = args.img_size, args.patch_size
     val_dataset = None
@@ -370,15 +337,7 @@ def main() -> None:
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = make_adamw(trainable_params, lr=args.lr, weight_decay=args.weight_decay, device=device)
     total_steps = args.epochs * len(loader)
-    warmup_steps = max(1, total_steps // 20)
-
-    def lr_lambda(step: int) -> float:
-        if step < warmup_steps:
-            return (step + 1) / warmup_steps
-        progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
-        return 0.5 * (1.0 + math.cos(math.pi * progress))
-
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, warmup_cosine(total_steps, max(1, total_steps // 20)))
     scaler = (
         torch.amp.GradScaler("cuda")
         if (use_scaler and hasattr(torch.amp, "GradScaler"))
@@ -422,7 +381,7 @@ def main() -> None:
     if args.save_dir and main_rank:
         prepare_save_dir(Path(args.save_dir), args.resume, global_step)
         # One record per launch (a resumed run adds a line), so every metric row can be traced.
-        _append_jsonl(
+        append_jsonl(
             Path(args.save_dir) / "runs.jsonl",
             {"start_step": global_step, "args": vars(args), "data_fingerprint": data_fingerprint, **provenance},
         )
@@ -445,10 +404,8 @@ def main() -> None:
 
     for epoch in range(start_epoch, args.epochs + 1):
         # Seed each epoch from (seed, epoch) so a resumed run repeats the same shuffling, dropout, and
-        # SIGReg projections as an uninterrupted one. The large stride keeps nearby seeds independent.
-        epoch_seed = args.seed * 100_003 + epoch
-        torch.manual_seed(epoch_seed)
-        shuffle_rng.manual_seed(epoch_seed)
+        # SIGReg projections as an uninterrupted one.
+        epoch_seed = seed_epoch(args.seed, epoch, shuffle_rng)
         if isinstance(sampler, DistributedSampler):
             sampler.set_epoch(epoch_seed)
         model.train()
@@ -513,7 +470,7 @@ def main() -> None:
                     **{k: round(v.item(), 6) for k, v in merged.items()},
                 }
                 if metrics_path is not None:
-                    _append_jsonl(metrics_path, record)
+                    append_jsonl(metrics_path, record)
                 if wandb_run is not None:
                     wandb_run.log(record, step=global_step)
 
@@ -531,7 +488,7 @@ def main() -> None:
                 **{k: round(v.item(), 6) for k, v in roll.items()},
             }
             if metrics_path is not None:
-                _append_jsonl(metrics_path, epoch_record)
+                append_jsonl(metrics_path, epoch_record)
             if wandb_run is not None:
                 wandb_run.log(epoch_record, step=global_step)
         if main_rank and val_loader is not None:
@@ -539,7 +496,7 @@ def main() -> None:
             roll_str += " | " + " ".join(f"{k}={v:.4f}" for k, v in val.items())
             val_record = {"epoch": epoch, "step": global_step, **{k: round(v, 6) for k, v in val.items()}}
             if metrics_path is not None:
-                _append_jsonl(metrics_path, val_record)
+                append_jsonl(metrics_path, val_record)
             if wandb_run is not None:
                 wandb_run.log(val_record, step=global_step)
         if main_rank:
