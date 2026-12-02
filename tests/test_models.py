@@ -170,6 +170,52 @@ def test_rep_relu_keeps_exact_zeros_and_gelu_gradient():
         JEPAWorldModel(_tiny_encoder(), action_dim=2, embed_dim=32, relu_out=True, head_mode="residual")
 
 
+def _legacy_adaln_forward(blk, x, cond, attn_mask=None, is_causal=False, tokens_per_frame=1):
+    """The original AdaLNBlock.forward, which repeated the per-frame modulation over the tokens."""
+    import torch.nn.functional as F
+
+    B, L, _ = x.shape
+    ada_out = blk.ada(cond)
+    if tokens_per_frame > 1:
+        ada_out = ada_out.repeat_interleave(tokens_per_frame, dim=1)
+    sm, cm, gm, sf, cf, gf = ada_out.chunk(6, dim=-1)
+    h = blk.attn_norm(blk.norm1(x) * (1.0 + cm) + sm)
+    q, k, v = (t.reshape(B, L, blk.heads, blk.dim_head).transpose(1, 2) for t in blk.to_qkv(h).chunk(3, dim=-1))
+    out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, is_causal=is_causal)
+    x = x + gm * blk.to_out(out.transpose(1, 2).reshape(B, L, -1))
+    return x + gf * blk.mlp(blk.norm2(x) * (1.0 + cf) + sf)
+
+
+@pytest.mark.parametrize("topology", ["joint", "causal_frames", "spatial"])
+def test_adaln_block_broadcast_matches_repeated_modulation(topology):
+    from cleanjepa.models.predictor import AdaLNBlock
+
+    torch.manual_seed(0)
+    B, T, N, D = 2, 3, 4, 16
+    blk = AdaLNBlock(D, heads=2, dim_head=8, mlp_dim=32).eval()
+    torch.nn.init.normal_(blk.ada[-1].weight, std=0.5)  # Zero-initialized: would hide the modulation.
+    torch.nn.init.normal_(blk.ada[-1].bias, std=0.5)
+    frame_ids = torch.arange(T).repeat_interleave(N)
+    cases = {  # Every way TokenPredictor and ARPredictor call the block: (x, cond, kwargs).
+        "joint": ((B, T * N, D), (B, T, D), {"attn_mask": frame_ids[:, None] >= frame_ids[None], "tokens_per_frame": N}),
+        "causal_frames": ((B, T, D), (B, T, D), {"is_causal": True}),
+        "spatial": ((B * T, N, D), (B * T, 1, D), {"tokens_per_frame": N}),
+    }
+    x_shape, cond_shape, kwargs = cases[topology]
+    x = torch.randn(x_shape, requires_grad=True)
+    cond = torch.randn(cond_shape, requires_grad=True)
+
+    got = blk(x, cond, **kwargs)
+    expected = _legacy_adaln_forward(blk, x, cond, **kwargs)
+    assert torch.equal(got, expected)  # Same elementwise ops on the same values.
+    # Backward sums the broadcast gradient in a different order than repeat_interleave did.
+    weights = torch.randn_like(got)
+    grads = torch.autograd.grad((got * weights).sum(), (x, cond, blk.ada[-1].weight))
+    expected_grads = torch.autograd.grad((expected * weights).sum(), (x, cond, blk.ada[-1].weight))
+    for g, e in zip(grads, expected_grads, strict=True):
+        assert torch.allclose(g, e, rtol=1e-5, atol=1e-6)
+
+
 def test_vit_without_cls_token():
     enc = ViTEncoder(img_size=28, patch_size=7, embed_dim=32, depth=1, heads=4, use_cls_token=False)
     assert enc.cls_token is None and enc.pos_embed.shape == (1, 16, 32)

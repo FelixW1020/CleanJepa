@@ -97,25 +97,27 @@ class AdaLNBlock(nn.Module):
         is_causal: bool = False,
         tokens_per_frame: int = 1,
     ) -> torch.Tensor:
-        B, L, _ = x.shape
-        # Compute AdaLN modulation once per frame (B, T, 6D) before broadcasting across spatial tokens N.
-        # Avoids N-fold redundant linear projections in TokenPredictor while remaining mathematically identical.
-        ada_out = self.ada(cond)
-        if tokens_per_frame > 1:
-            ada_out = ada_out.repeat_interleave(tokens_per_frame, dim=1)
-        sm, cm, gm, sf, cf, gf = ada_out.chunk(6, dim=-1)
+        """x: (B, L, D) with L = T * tokens_per_frame, frame-major; cond: (B, T, D) -> (B, L, D)."""
+        B, L, D = x.shape
+        # AdaLN modulation is computed once per frame, six (B, T, 1, D) tensors, and broadcast over
+        # the tokens of each frame. Repeating it N times instead would cost N-fold linear projections
+        # or, with repeat_interleave, N-fold copies of (B, T, 6D) per block, some kept for backward.
+        sm, cm, gm, sf, cf, gf = self.ada(cond).unsqueeze(2).chunk(6, dim=-1)
 
-        h = self.attn_norm(_modulate(self.norm1(x), sm, cm))
+        def per_frame(t: torch.Tensor) -> torch.Tensor:
+            return t.reshape(B, -1, tokens_per_frame, D)  # (B, L, D) -> (B, T, N, D), a view
+
+        h = self.attn_norm(_modulate(per_frame(self.norm1(x)), sm, cm).reshape(B, L, D))
         q, k, v = self.to_qkv(h).chunk(3, dim=-1)
         q = q.reshape(B, L, self.heads, self.dim_head).transpose(1, 2)
         k = k.reshape(B, L, self.heads, self.dim_head).transpose(1, 2)
         v = v.reshape(B, L, self.heads, self.dim_head).transpose(1, 2)
         drop = self.dropout if self.training else 0.0
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=drop, is_causal=is_causal)
-        x = x + gm * self.to_out(out.transpose(1, 2).reshape(B, L, -1))
+        x = x + (gm * per_frame(self.to_out(out.transpose(1, 2).reshape(B, L, -1)))).reshape(B, L, D)
 
-        x = x + gf * self.mlp(_modulate(self.norm2(x), sf, cf))
-        return x
+        h = _modulate(per_frame(self.norm2(x)), sf, cf).reshape(B, L, D)
+        return x + (gf * per_frame(self.mlp(h))).reshape(B, L, D)
 
 
 class ARPredictor(nn.Module):
