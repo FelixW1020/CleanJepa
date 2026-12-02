@@ -1,4 +1,4 @@
-"""Model building blocks: encoders, world model, projector, pooling."""
+"""Model building blocks: encoders, world model, projector, pooling, masked predictor."""
 
 import pytest
 import torch
@@ -6,7 +6,9 @@ from helpers import TINY_MODEL, _load_recipe, _tiny_encoder, _train
 
 from cleanjepa import FrozenDINOv2Encoder, JEPAWorldModel, SIGReg, VideoViTEncoder, ViTEncoder
 from cleanjepa.checkpoint import load_world_model
+from cleanjepa.models import MaskedPredictor
 from cleanjepa.models.predictor import rep_relu
+from cleanjepa.models.vit import TransformerBlock
 
 
 def test_cls_world_model_sigreg():
@@ -239,3 +241,66 @@ def test_projector_activation_and_legacy_checkpoints(monkeypatch, tmp_path):
     loaded, _, _ = load_world_model(str(path), torch.device("cpu"))
     assert isinstance(loaded.projector.net[2], torch.nn.SiLU)
 
+
+
+class _LegacyMaskedPatchPredictor(torch.nn.Module):
+    """Verbatim copy of the predictor that recipes/train_ijepa.py and train_vjepa.py defined."""
+
+    def __init__(self, num_patches, enc_dim, pred_dim=192, depth=4, heads=3):
+        super().__init__()
+        self.in_proj = torch.nn.Linear(enc_dim, pred_dim)
+        self.mask_token = torch.nn.Parameter(torch.zeros(1, 1, pred_dim))
+        self.pos_embed = torch.nn.Parameter(torch.zeros(1, num_patches, pred_dim))
+        self.blocks = torch.nn.ModuleList([TransformerBlock(pred_dim, heads) for _ in range(depth)])
+        self.norm = torch.nn.LayerNorm(pred_dim)
+        self.out_proj = torch.nn.Linear(pred_dim, enc_dim)
+        torch.nn.init.trunc_normal_(self.mask_token, std=0.02)
+        torch.nn.init.trunc_normal_(self.pos_embed, std=0.02)
+
+    def forward(self, ctx_tokens, ctx_idx, tgt_idx):
+        B, M_ctx, _ = ctx_tokens.shape
+        D_p = self.pos_embed.size(-1)
+        pos = self.pos_embed.expand(B, -1, -1)
+        ctx_pos = torch.gather(pos, 1, ctx_idx.unsqueeze(-1).expand(-1, -1, D_p))
+        tgt_pos = torch.gather(pos, 1, tgt_idx.unsqueeze(-1).expand(-1, -1, D_p))
+        x = torch.cat([self.in_proj(ctx_tokens) + ctx_pos, self.mask_token + tgt_pos], dim=1)
+        for blk in self.blocks:
+            x = blk(x)
+        return self.out_proj(self.norm(x[:, M_ctx:]))
+
+
+def test_masked_predictor_loads_legacy_recipe_checkpoints():
+    torch.manual_seed(0)
+    legacy = _LegacyMaskedPatchPredictor(16, 32, pred_dim=24, depth=2, heads=3)
+    # Perturb every parameter so a default-initialized new module cannot pass by coincidence.
+    with torch.no_grad():
+        for p in legacy.parameters():
+            p.add_(0.1 * torch.randn_like(p))
+    new = MaskedPredictor(16, 32, pred_dim=24, depth=2, heads=3)
+    assert list(new.state_dict()) == list(legacy.state_dict())
+    new.load_state_dict(legacy.state_dict())  # strict: no missing or unexpected keys.
+
+    gen = torch.Generator().manual_seed(1)
+    order = torch.stack([torch.randperm(16, generator=gen) for _ in range(3)])  # (B, N)
+    ctx_idx, tgt_idx = order[:, :10].sort(dim=1).values, order[:, 10:]
+    ctx = torch.randn(3, 10, 32, generator=gen)
+    assert torch.equal(new(ctx, ctx_idx, tgt_idx), legacy(ctx, ctx_idx, tgt_idx))
+
+
+def test_masked_predictor_shapes_and_permutation_equivariance():
+    torch.manual_seed(0)
+    pred = MaskedPredictor(num_tokens=12, enc_dim=16, pred_dim=24, depth=2, heads=3).eval()
+    gen = torch.Generator().manual_seed(0)
+    ctx = torch.randn(2, 5, 16, generator=gen)
+    ctx_idx = torch.tensor([[0, 2, 4, 6, 8], [1, 3, 5, 7, 9]])
+    tgt_idx = torch.tensor([[1, 3, 11], [0, 10, 2]])
+    out = pred(ctx, ctx_idx, tgt_idx)
+    assert out.shape == (2, 3, 16)
+    # Positions come only from the indices, so shuffling the context (tokens and indices together)
+    # leaves the predictions unchanged, and shuffling the targets permutes them the same way.
+    c_perm, t_perm = torch.tensor([4, 0, 3, 1, 2]), torch.tensor([2, 0, 1])
+    shuffled = pred(ctx[:, c_perm], ctx_idx[:, c_perm], tgt_idx[:, t_perm])
+    assert torch.allclose(shuffled, out[:, t_perm], atol=1e-5)
+    # Predictions depend on the target positions: other positions give other outputs.
+    moved = pred(ctx, ctx_idx, tgt_idx.flip(0))
+    assert not torch.allclose(moved, out, atol=1e-3)
