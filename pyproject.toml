@@ -24,6 +24,9 @@ wm = [
     "hdf5plugin>=4.4",
     "numpy>=1.24",
 ]
+hub = [
+    "huggingface_hub>=0.34",  # `hf download` for datasets on the Hugging Face Hub
+]
 logging = [
     "wandb>=0.16",
 ]
