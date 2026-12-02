@@ -155,6 +155,7 @@ planner = CEMSolver(wm, horizon=5, num_samples=300, topk=30, n_steps=30)
 - **Provenance**: every checkpoint stores `provenance` (commit, whether the tree had uncommitted changes, Python/PyTorch/CUDA versions, GPU, command line) and a `data_fingerprint` of the dataset file. Each launch also appends a line to `<save-dir>/runs.jsonl`. Resuming refuses a changed dataset file.
 - **Determinism**: `--deterministic` disables TF32 and the cuDNN autotuner and requests deterministic kernels. It is slower, and kernels without a deterministic version only warn.
 - **DINOv2**: the hub code is pinned to a fixed `facebookresearch/dinov2` commit (`DINOV2_REVISION`). The weights come from the URLs that code names.
+- **Multi-GPU**: `torchrun --nproc_per_node N recipes/train_wm.py ... --batch-size <global>` splits the global batch across ranks. Regularizers see the gathered global batch, and projector BatchNorm statistics are synchronized on GPUs (CPU runs keep per-rank statistics). Training ends with a check that all ranks hold identical parameters.
 - **Speed**: `recipes/bench_speed.py` times training steps with a fixed protocol (warmup, CUDA synchronization, median and percentiles) and records the environment.
 
 ## Key Implementation Details
@@ -237,7 +238,8 @@ CleanJepa/
 │   ├── train_ijepa.py       # I-JEPA with official multi-block masking and schedules
 │   └── train_vjepa.py       # V-JEPA with official mask groups, L1 loss, and schedules
 └── tests/
-    └── test_cleanjepa.py    # Fast CPU unit tests for all modules
+    ├── helpers.py           # Shared test fixtures
+    └── test_*.py            # Fast CPU tests, one file per area
 ```
 
 ---
@@ -249,7 +251,7 @@ ruff check .
 pytest -v
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines. Contributions adding clean reference recipes, regularizers, planners, or reproducible benchmark numbers are welcome!
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines, how to add a method, and how to report results. Contributions adding clean reference recipes, regularizers, planners, or reproducible benchmark numbers are welcome!
 
 ## License
 
