@@ -18,24 +18,18 @@ The mainstream approaches it follows are action-conditioned latent world models 
 and related variants such as DINO-WM-style frozen features and LpWM) and representation JEPAs
 (I-JEPA, V-JEPA).
 
-## Milestones
+## Directions
 
-The order below reflects dependencies. It is reviewed at the end of every milestone.
+The roadmap is a set of directions that are all iterated continuously, not a sequence of stages.
+Any direction can move at any time; each change is small and finished by the standard in its row.
 
-| Milestone | Goal | Builds on | Done when |
-|---|---|---|---|
-| M1 Foundations | Core modules, recipes, run records, held-out validation, probes, multi-GPU training, CI on minimum and latest versions, and an end-to-end check (train, probe, plan) on the toy square world | — | Done |
-| M2 Readable performance | Faster training and planning on one GPU | M1, with the toy-world pipeline as the baseline to measure against | Before/after timings from `recipes/bench_speed.py` and equivalence tests for each optimization |
-| M3 Built-in environments | Small games such as Slingshot Courier (branch `feat/slingshot-courier`) as fast diagnostics | The M1 toy-world evaluation protocol | Oracle success near 100%, a planning protocol that matches each game's success rule, probe and surprise results |
-| M4 More methods | DINO-WM-style, LpWM, token predictors, I-JEPA/V-JEPA probes, new mainstream JEPAs | The M1–M3 evaluation setup | Each method runs on the built-in environments, with its differences from the official code listed |
-| M5 Experiment tooling | Paper presets, a light configuration layer, launch and sweep helpers | M4, once the shared settings are known | Each reported result re-runs from one preset command, and recipes keep their explicit training loops |
-| M6 Leaderboard | A public results table across methods and environments | M4, M5 | Generated in CI from result files, with every row reproducible |
-
-**Why this order:**
-
-- **M2 first:** speeding up the M1 baseline helps every method added later.
-- **Then M3:** small environments make diagnosis cheap before the number of methods grows.
-- **Then M4 and M5:** the configuration layer is designed once the shared settings are known.
-- **Last, M6:** a leaderboard needs several methods with recorded results.
+| Direction | Covers | A change is done when |
+|---|---|---|
+| Methods | The mainstream JEPA approaches (LeWM, LpWM, DINO-WM-style features, I-JEPA, V-JEPA, token predictors) and new ones as they appear | Its paper is cited in the module docstring, its recipe docstring lists the differences from the official code, and it has an end-to-end test |
+| Fidelity | Agreement with the papers and the official code | It has a known-answer test or a numerical comparison against the official implementation |
+| Correctness | Training logic, resume, checkpoint compatibility | It has a regression test that fails on the bug it guards against |
+| Performance | PyTorch-native speedups that a researcher can read and undo | It has an equivalence test and before/after timings from `recipes/bench_speed.py` |
+| Evaluation and environments | The toy square world, small built-in games (e.g. Slingshot Courier on branch `feat/slingshot-courier`), probes, surprise scores, planning protocols, and published benchmarks | Its protocol is defined in code and its results are written in the `cleanjepa.result/v1` format |
+| Tooling | Paper presets, a light configuration layer, launch and sweep helpers, a results table | Recipes keep their explicit training loops, and every reported result re-runs from one command |
 
 Serving or inference-engine infrastructure, in the style of vLLM or SGLang, is out of scope.

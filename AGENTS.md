@@ -157,8 +157,9 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
 
 ## Branches, commits, and pushes
 
-- `main` holds the library. Work for a later roadmap milestone stays on its own branch (e.g.
-  `feat/slingshot-courier`) until the maintainer decides to merge it.
+- `main` holds the library. Work that is not ready to merge (e.g. a new environment still being
+  designed, such as `feat/slingshot-courier`) stays on its own branch until the maintainer decides
+  to merge it.
 - **Conventional Commits** (imperative English, subject ≤ 72 chars):
   - `feat(<scope>)` for a new module, regularizer, planner, or recipe
   - `fix(<scope>)` for a bug or numerical fix

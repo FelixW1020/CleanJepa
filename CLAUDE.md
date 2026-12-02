@@ -2,14 +2,13 @@
 
 @AGENTS.md
 
-AGENTS.md holds the implementation rules and applies to Claude in full. Goals and milestones are
+AGENTS.md holds the implementation rules and applies to Claude in full. Goals and directions are
 in [ROADMAP.md](ROADMAP.md). The notes below only add how Claude works in this repository.
 
 ## Before starting work
 
-- Place the request on the roadmap. If it belongs to a later milestone than the current one (M2:
-  readable performance), say so and ask before building it. Later milestones are planned work,
-  not rejected work.
+- Place the request in one of the roadmap directions and finish it by that direction's standard.
+  If it fits no direction or is out of scope, say so and ask before building it.
 - Prefer making existing building blocks faster, smaller, or more reusable over adding new surface.
 
 ## Where code runs

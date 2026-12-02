@@ -119,7 +119,7 @@ tests/         Fast CPU tests, one file per area
 
 ## Learn more
 
-- [ROADMAP.md](ROADMAP.md): goals and milestones
+- [ROADMAP.md](ROADMAP.md): goals and directions
 - [CONTRIBUTING.md](CONTRIBUTING.md): adding a method and reporting results
 
 ## Citation
