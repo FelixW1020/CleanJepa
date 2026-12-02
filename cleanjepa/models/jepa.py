@@ -142,7 +142,7 @@ class JEPAWorldModel(nn.Module):
 
     @torch.no_grad()
     def rollout(self, init_emb: torch.Tensor, action_seq: torch.Tensor) -> torch.Tensor:
-        """Autoregressively roll out latent states.
+        """Autoregressively roll out latent states without gradients (see `autoregressive_rollout`).
 
         Args:
             init_emb: (B, H, D) or (B, H, N, D) initial encoded history [s_0, ..., s_{H-1}].
@@ -152,20 +152,37 @@ class JEPAWorldModel(nn.Module):
         Returns:
             Full trajectory embeddings of shape (B, H + K, ...).
         """
-        H = init_emb.size(1)
-        total_steps = action_seq.size(1)
-        emb = init_emb
-        act_emb = self.encode_actions(action_seq)
-
-        for step in range(H, total_steps + 1):
-            ctx_emb = emb[:, -self.history_size :]
-            ctx_act = act_emb[:, max(0, step - self.history_size) : step]
-            next_emb = self.predict(ctx_emb, ctx_act)[:, -1:]
-            emb = torch.cat([emb, next_emb], dim=1)
-        return emb
+        return autoregressive_rollout(self, init_emb, action_seq)
 
     def goal_cost(self, pred_emb: torch.Tensor, goal_emb: torch.Tensor) -> torch.Tensor:
         """Final-step squared L2 distance to goal. pred_emb: (B, S, T, ...), goal_emb: (B, 1, ...)."""
         diff = pred_emb[:, :, -1] - goal_emb
         reduce_dims = tuple(range(2, diff.ndim))
         return diff.pow(2).sum(dim=reduce_dims)
+
+
+def autoregressive_rollout(model: nn.Module, init_emb: torch.Tensor, action_seq: torch.Tensor) -> torch.Tensor:
+    """Autoregressively roll out latent states, keeping autograd.
+
+    The gradient planner backpropagates through this; `JEPAWorldModel.rollout` is the no-grad
+    version. Works with any model that has `history_size`, `encode_actions(actions)`, and
+    `predict(emb, act_emb)` returning one prediction per context frame.
+
+    Args:
+        model: World model, e.g. a JEPAWorldModel.
+        init_emb: (B, H, D) or (B, H, N, D) initial encoded history [s_0, ..., s_{H-1}].
+        action_seq: (B, H - 1 + K, action_dim) actions, where a_t transitions s_t -> s_{t+1}.
+
+    Returns:
+        (B, H + K, ...) embeddings: the H given states followed by K predicted ones.
+    """
+    H, total_steps, window = init_emb.size(1), action_seq.size(1), model.history_size
+    emb = init_emb
+    act_emb = model.encode_actions(action_seq)
+    for step in range(H, total_steps + 1):
+        # emb holds `step` states here; predict s_step from the last `window` states and their actions.
+        ctx_emb = emb[:, -window:]
+        ctx_act = act_emb[:, max(0, step - window) : step]
+        next_emb = model.predict(ctx_emb, ctx_act)[:, -1:]
+        emb = torch.cat([emb, next_emb], dim=1)
+    return emb

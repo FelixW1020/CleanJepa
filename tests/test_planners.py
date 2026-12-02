@@ -91,6 +91,44 @@ def test_gradient_planner_reaches_optimum_inside_bounds(clip, target, lr):
     assert torch.allclose(plan, torch.full_like(plan, target), atol=0.1 * clip)
 
 
+def _legacy_rollout(model, init_emb, action_seq):
+    """The loop that JEPAWorldModel.rollout and GradientPlanner._diff_rollout each used to copy."""
+    H, total_steps = init_emb.size(1), action_seq.size(1)
+    emb = init_emb
+    act_emb = model.encode_actions(action_seq)
+    for step in range(H, total_steps + 1):
+        ctx_emb = emb[:, -model.history_size :]
+        ctx_act = act_emb[:, max(0, step - model.history_size) : step]
+        emb = torch.cat([emb, model.predict(ctx_emb, ctx_act)[:, -1:]], dim=1)
+    return emb
+
+
+@pytest.mark.parametrize(("representation", "history_size", "n_init"), [("cls", 3, 1), ("cls", 2, 2), ("patches", 2, 1)])
+def test_rollout_matches_legacy_loop_with_and_without_grad(representation, history_size, n_init):
+    from cleanjepa.models.jepa import autoregressive_rollout
+
+    torch.manual_seed(0)
+    model = JEPAWorldModel(
+        _tiny_encoder(), action_dim=2, embed_dim=32, history_size=history_size, representation=representation,
+        **TINY_MODEL,
+    ).eval()  # fmt: skip
+    init_emb = model.encode_pixels(torch.randn(2, n_init, 3, 28, 28)).detach()
+    # K = 4 future steps, so the context window fills up and then slides.
+    actions = torch.randn(2, n_init - 1 + 4, 2, requires_grad=True)
+
+    expected = _legacy_rollout(model, init_emb, actions)
+    assert expected.shape[1] == n_init + 4
+    no_grad = model.rollout(init_emb, actions)
+    assert torch.equal(no_grad, expected) and not no_grad.requires_grad
+
+    # The differentiable version (used by GradientPlanner) gives the same values and gradients.
+    got = autoregressive_rollout(model, init_emb, actions)
+    assert torch.equal(got, expected)
+    (grad_got,) = torch.autograd.grad(got[:, -1].square().sum(), actions)
+    (grad_expected,) = torch.autograd.grad(expected[:, -1].square().sum(), actions)
+    assert torch.equal(grad_got, grad_expected) and grad_got.abs().sum() > 0
+
+
 def test_mppi_control_cost_is_optional():
     model = JEPAWorldModel(_tiny_encoder(), action_dim=2, embed_dim=32, history_size=2, **TINY_MODEL).eval()
     history, goal = torch.randn(1, 2, 3, 28, 28), torch.randn(1, 1, 3, 28, 28)
