@@ -6,6 +6,10 @@ Supports composing any combination of:
   - Prediction head: direct | residual
   - Anti-collapse  : sigreg (LeWM) | rdmreg (LpWM) | vicreg | none (frozen targets or ablations)
   - Experiment infra: AMP (--amp bf16|fp16), --compile, collapse diagnostics, JSONL / W&B logging, --resume
+  - Multi-GPU: launch with torchrun; --batch-size is the global batch, split evenly across ranks
+
+Multi-GPU example (4 GPUs, global batch 128):
+  torchrun --nproc_per_node 4 recipes/train_wm.py --data /path/to/pusht_c1.h5 --batch-size 128 --save-dir runs/pusht_ddp
 
 Examples:
   # Instant synthetic smoke test on CPU/GPU
@@ -33,7 +37,10 @@ import time
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader, RandomSampler
+import torch.distributed as dist
+from torch import nn
+from torch.nn.parallel import DistributedDataParallel
+from torch.utils.data import DataLoader, DistributedSampler, RandomSampler
 
 from cleanjepa import (
     FrozenDINOv2Encoder,
@@ -42,10 +49,13 @@ from cleanjepa import (
     SIGReg,
     VICReg,
     ViTEncoder,
+    all_gather_with_grad,
+    cleanup_distributed,
     enable_determinism,
     enable_fast_math,
     file_fingerprint,
     gpu_normalize_pixels,
+    init_distributed,
     latent_diagnostics,
     make_adamw,
     maybe_compile,
@@ -140,7 +150,9 @@ def parse_args() -> argparse.Namespace:
 def _resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, bool]:
     """Return (use_amp, amp_dtype, use_grad_scaler) with safe CPU fallback."""
     if amp == "none":
-        return False, torch.float32, False
+        # The dtype is unused while autocast is disabled, but PyTorch 2.1 rejects anything other than
+        # bfloat16 for CPU autocast even then.
+        return False, torch.bfloat16, False
     if amp == "bf16":
         return True, torch.bfloat16, False
     # fp16 requires CUDA for GradScaler; fall back to bf16 on CPU
@@ -148,6 +160,20 @@ def _resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, boo
         print("[CleanJepa] --amp fp16 is only supported on CUDA; falling back to bf16 on CPU.")
         return True, torch.bfloat16, False
     return True, torch.float16, True
+
+
+class WorldModelStep(nn.Module):
+    """One training forward pass. DDP synchronizes gradients only through a module's forward()."""
+
+    def __init__(self, model: JEPAWorldModel, history_size: int):
+        super().__init__()
+        self.model, self.history_size = model, history_size
+
+    def forward(self, pixels: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """(B, T, C, H, W), (B, T, A) -> embeddings (B, T, ...) and predictions (B, history_size, ...)."""
+        emb = self.model.encode_pixels(pixels)
+        act = self.model.encode_actions(actions)
+        return emb, self.model.predict(emb[:, : self.history_size], act[:, : self.history_size])
 
 
 @torch.no_grad()
@@ -238,7 +264,11 @@ def main() -> None:
         enable_determinism()
     else:
         enable_fast_math()
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    rank, world_size, device = init_distributed()
+    main_rank = rank == 0
+    if args.batch_size % world_size:
+        raise SystemExit(f"--batch-size {args.batch_size} must be divisible by the {world_size} ranks.")
+    rank_batch = args.batch_size // world_size
     use_amp, amp_dtype, use_scaler = _resolve_amp(args.amp, device)
 
     img_size, patch_size = args.img_size, args.patch_size
@@ -269,16 +299,21 @@ def main() -> None:
         # Planners output normalized actions; evaluation needs these (A_raw,) stats to undo that.
         action_stats = {"mean": dataset.act_mean, "std": dataset.act_std}
     data_fingerprint = None if args.synthetic else file_fingerprint(args.data)
-    provenance = run_metadata()
+    provenance = {**run_metadata(), "world_size": world_size}
 
     num_workers = 0 if args.synthetic else args.num_workers
     # Shuffling and worker seeding get their own generators so that neither depends on how much
     # global randomness (dropout, SIGReg projections) was used before. See the per-epoch seeding below.
     shuffle_rng = torch.Generator()
+    if world_size > 1:
+        # Every rank draws a disjoint shard; set_epoch() below reseeds it from (seed, epoch).
+        sampler = DistributedSampler(dataset, num_replicas=world_size, rank=rank, shuffle=True, drop_last=True)
+    else:
+        sampler = RandomSampler(dataset, generator=shuffle_rng)
     loader = DataLoader(
         dataset,
-        batch_size=min(args.batch_size, len(dataset)),
-        sampler=RandomSampler(dataset, generator=shuffle_rng),
+        batch_size=min(rank_batch, len(dataset)),
+        sampler=sampler,
         generator=torch.Generator(),
         drop_last=True,
         num_workers=num_workers,
@@ -327,7 +362,7 @@ def main() -> None:
         reg_fn = VICReg().to(device)
     else:
         reg_fn = None
-        if not (args.encoder == "dinov2" and args.no_projector):
+        if main_rank and not (args.encoder == "dinov2" and args.no_projector):
             print("[CleanJepa] WARNING: --reg none with trainable targets is expected to collapse (ablation only).")
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
@@ -362,7 +397,8 @@ def main() -> None:
             scaler.load_state_dict(ckpt["scaler"])
         start_epoch = int(ckpt.get("epoch", 0)) + 1
         global_step = int(ckpt.get("global_step", (start_epoch - 1) * len(loader)))
-        print(f"[CleanJepa] resumed from {args.resume} (next epoch={start_epoch}, global_step={global_step})")
+        if main_rank:
+            print(f"[CleanJepa] resumed from {args.resume} (next epoch={start_epoch}, global_step={global_step})")
 
     if args.compile != "none":
         # Compile only after --resume: checkpoints store clean keys, but compiled modules prefix theirs
@@ -370,7 +406,14 @@ def main() -> None:
         model.encoder = maybe_compile(model.encoder, mode=args.compile)
         model.predictor = maybe_compile(model.predictor, mode=args.compile)
 
-    if args.save_dir:
+    step_module: nn.Module = WorldModelStep(model, args.history_size)
+    if world_size > 1:
+        if device.type == "cuda":
+            # Projector BatchNorm statistics over the global batch, as in single-GPU training.
+            step_module = nn.SyncBatchNorm.convert_sync_batchnorm(step_module)
+        step_module = DistributedDataParallel(step_module, device_ids=[device.index] if device.type == "cuda" else None)
+
+    if args.save_dir and main_rank:
         prepare_save_dir(Path(args.save_dir), args.resume, global_step)
         # One record per launch (a resumed run adds a line), so every metric row can be traced.
         _append_jsonl(
@@ -379,19 +422,20 @@ def main() -> None:
         )
 
     wandb_run = None
-    if args.wandb:
+    if args.wandb and main_rank:
         try:
             import wandb
         except ImportError as exc:
             raise SystemExit("Install optional logging extra (`pip install -e '.[logging]'`) to use --wandb.") from exc
         wandb_run = wandb.init(project=args.wandb_project, name=args.run_name, config=vars(args))
 
-    metrics_path = Path(args.save_dir) / "metrics.jsonl" if args.save_dir else None
+    metrics_path = Path(args.save_dir) / "metrics.jsonl" if args.save_dir and main_rank else None
     n_params = sum(p.numel() for p in model.parameters()) / 1e6
-    print(
-        f"[CleanJepa] device={device} amp={args.amp} compile={args.compile} params={n_params:.2f}M "
-        f"rep={args.rep} head={args.head} reg={args.reg}"
-    )
+    if main_rank:
+        print(
+            f"[CleanJepa] device={device} ranks={world_size} amp={args.amp} compile={args.compile} "
+            f"params={n_params:.2f}M rep={args.rep} head={args.head} reg={args.reg}"
+        )
 
     for epoch in range(start_epoch, args.epochs + 1):
         # Seed each epoch from (seed, epoch) so a resumed run repeats the same shuffling, dropout, and
@@ -399,6 +443,8 @@ def main() -> None:
         epoch_seed = args.seed * 100_003 + epoch
         torch.manual_seed(epoch_seed)
         shuffle_rng.manual_seed(epoch_seed)
+        if isinstance(sampler, DistributedSampler):
+            sampler.set_epoch(epoch_seed)
         model.train()
         t0 = time.time()
         last_pixels: torch.Tensor | None = None
@@ -412,21 +458,18 @@ def main() -> None:
             last_pixels, last_actions = pixels, actions
 
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                emb = model.encode_pixels(pixels)
-                act_emb = model.encode_actions(actions)
-
-                ctx_emb, tgt_emb = emb[:, : args.history_size], emb[:, 1:]
-                ctx_act = act_emb[:, : args.history_size]
-                pred_emb = model.predict(ctx_emb, ctx_act)
-
-                pred_loss = (pred_emb.float() - tgt_emb.float()).pow(2).mean()
+                emb, pred_emb = step_module(pixels, actions)
+                pred_loss = (pred_emb.float() - emb[:, 1:].float()).pow(2).mean()
+                # Regularizers measure spread across the batch, so they see the global batch: with
+                # all_gather_with_grad and DDP's gradient averaging this matches single-GPU training.
+                emb_all = all_gather_with_grad(emb)
                 reg_stats: dict[str, torch.Tensor] = {}
                 if reg_fn is None:
                     reg_loss = pred_loss.new_zeros(())
                 elif args.reg == "sigreg":
-                    reg_loss = reg_fn(emb)
+                    reg_loss = reg_fn(emb_all)
                 else:
-                    reg_loss, reg_stats = reg_fn(emb)
+                    reg_loss, reg_stats = reg_fn(emb_all)
 
                 loss = pred_loss + args.reg_weight * reg_loss
 
@@ -445,7 +488,7 @@ def main() -> None:
             scheduler.step()
             global_step += 1
 
-            if step % args.log_every == 0 or step == len(loader):
+            if main_rank and (step % args.log_every == 0 or step == len(loader)):
                 diag = latent_diagnostics(emb)
                 merged = {**reg_stats, **diag}
                 extra = " ".join(f"{k}={v.item():.3f}" for k, v in merged.items())
@@ -470,7 +513,7 @@ def main() -> None:
 
         dt = time.time() - t0
         roll_str = ""
-        if last_pixels is not None and last_actions is not None:
+        if main_rank and last_pixels is not None and last_actions is not None:
             # This is the last training batch, not held-out data, so label the metrics accordingly.
             roll = rollout_mse(model, last_pixels, last_actions, init_steps=1)
             roll = {f"train_{k}": v for k, v in roll.items()}
@@ -485,7 +528,7 @@ def main() -> None:
                 _append_jsonl(metrics_path, epoch_record)
             if wandb_run is not None:
                 wandb_run.log(epoch_record, step=global_step)
-        if val_loader is not None:
+        if main_rank and val_loader is not None:
             val = validate(model, val_loader, args.val_batches, args.history_size, img_size, device, (use_amp, amp_dtype))
             roll_str += " | " + " ".join(f"{k}={v:.4f}" for k, v in val.items())
             val_record = {"epoch": epoch, "step": global_step, **{k: round(v, 6) for k, v in val.items()}}
@@ -493,9 +536,10 @@ def main() -> None:
                 _append_jsonl(metrics_path, val_record)
             if wandb_run is not None:
                 wandb_run.log(val_record, step=global_step)
-        print(f"epoch {epoch:02d} done in {dt:.1f}s{roll_str}")
+        if main_rank:
+            print(f"epoch {epoch:02d} done in {dt:.1f}s{roll_str}")
 
-        if args.save_dir:
+        if args.save_dir and main_rank:
             out = Path(args.save_dir)
             out.mkdir(parents=True, exist_ok=True)
             ckpt_payload = {
@@ -514,9 +558,21 @@ def main() -> None:
             if scaler is not None:
                 ckpt_payload["scaler"] = scaler.state_dict()
             torch.save(ckpt_payload, out / f"epoch_{epoch:02d}.pt")
+        if world_size > 1:
+            dist.barrier()  # Other ranks wait for validation and the checkpoint before continuing.
 
+    if world_size > 1:
+        # DDP keeps replicas identical; a mismatch here would mean gradients were not synchronized.
+        checksum = torch.stack([p.detach().double().sum() for p in model.parameters()]).sum().reshape(1)
+        gathered = [torch.zeros_like(checksum) for _ in range(world_size)]
+        dist.all_gather(gathered, checksum)
+        if any(not torch.equal(g, gathered[0]) for g in gathered):
+            raise RuntimeError(f"DDP ranks diverged: parameter checksums {[g.item() for g in gathered]}")
+        if main_rank:
+            print(f"[CleanJepa] DDP check: parameters identical on all {world_size} ranks")
     if wandb_run is not None:
         wandb_run.finish()
+    cleanup_distributed()
 
 
 if __name__ == "__main__":
