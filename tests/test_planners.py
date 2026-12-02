@@ -112,6 +112,11 @@ def test_rollout_matches_legacy_loop_with_and_without_grad(representation, histo
         _tiny_encoder(), action_dim=2, embed_dim=32, history_size=history_size, representation=representation,
         **TINY_MODEL,
     ).eval()  # fmt: skip
+    # AdaLN-zero starts with every action gate at 0, so predictions would ignore the actions and the
+    # gradient check below would compare zeros. Random modulation weights make actions matter.
+    for module in model.predictor.modules():
+        if hasattr(module, "ada"):
+            torch.nn.init.normal_(module.ada[-1].weight, std=0.2)
     init_emb = model.encode_pixels(torch.randn(2, n_init, 3, 28, 28)).detach()
     # K = 4 future steps, so the context window fills up and then slides.
     actions = torch.randn(2, n_init - 1 + 4, 2, requires_grad=True)
