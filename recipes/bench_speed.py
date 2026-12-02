@@ -60,7 +60,9 @@ def main() -> None:
     cuda = device.type == "cuda"
     if args.amp == "fp16" and not cuda:
         raise SystemExit("--amp fp16 needs CUDA.")
-    dtype = {"none": torch.float32, "bf16": torch.bfloat16, "fp16": torch.float16}[args.amp]
+    # "none" disables autocast; its placeholder dtype is bfloat16 because PyTorch 2.1 rejects any other
+    # CPU autocast dtype even when autocast is disabled.
+    dtype = {"none": torch.bfloat16, "bf16": torch.bfloat16, "fp16": torch.float16}[args.amp]
 
     encoder = ViTEncoder(args.img_size, args.patch_size, embed_dim=args.embed_dim, depth=args.enc_depth, heads=args.enc_heads)
     model = JEPAWorldModel(

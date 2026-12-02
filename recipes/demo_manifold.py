@@ -110,7 +110,9 @@ def train_model(
         for batch in loader:
             px = batch["pixels"].to(device, non_blocking=True)
             act = batch["action"].to(device, non_blocking=True)
-            with torch.amp.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+            # fp16 autocast only runs on CUDA; PyTorch 2.1 rejects a CPU dtype other than bfloat16 even when disabled.
+            amp_dtype = torch.float16 if device.type == "cuda" else torch.bfloat16
+            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 emb = wm.encode_pixels(px)
                 act_emb = wm.encode_actions(act)
                 pred = wm.predict(emb[:, :3], act_emb[:, :3])
