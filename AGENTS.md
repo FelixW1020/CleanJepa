@@ -1,145 +1,149 @@
 # AGENTS.md — CleanJepa
 
-Mission, scope, and engineering conventions for **CleanJepa**. Read §0 before proposing new work:
-it decides what belongs in this repository and in which order.
+Instructions for coding agents working on this repository. Goals and the roadmap live in
+[ROADMAP.md](ROADMAP.md); human-facing docs live in [README.md](README.md) and
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-## 0. Mission, Scope & Roadmap
+## Project overview
 
-**CleanJepa is the nanoGPT of JEPAs**: a small, readable, hackable base library that tracks the
-mainstream JEPA paradigm and reproduces a published paper baseline end to end.
+CleanJepa is a small PyTorch library of JEPA building blocks plus single-file training recipes.
 
-### The three pillars
+```text
+cleanjepa/            # Library: depends only on torch
+  models/             # Encoders (ViT, VideoViT, frozen DINOv2), predictors, JEPAWorldModel
+  regularizers/       # SIGReg, RDMReg, VICReg, EMA target encoder
+  planners/           # CEM, MPPI, gradient planner
+  data/               # HDF5 trajectory dataset, synthetic data, episode splits
+  accel.py            # AMP/compile/fused-optimizer/DDP helpers
+  evaluation.py       # Probes, surprise scores, ROC AUC
+  metrics.py          # Collapse diagnostics, rollout error
+  provenance.py       # Run metadata, dataset fingerprints
+  results.py          # cleanjepa.result/v1 result files
+recipes/              # One script per task, each with an explicit training loop
+tests/                # One test file per area; shared fixtures in tests/helpers.py
+```
 
-1. **Lightweight package**: `pip install cleanjepa` pulls in only `torch`. Each module reads in
-   minutes; a whole recipe reads top to bottom in one sitting. Prefer deleting code to adding options.
-2. **Reusable building blocks**: encoders, predictors, regularizers, planners, and evaluation tools
-   are importable on their own with documented tensor shapes and stable signatures. Recipes compose
-   them; nothing in `cleanjepa/` depends on a recipe.
-3. **Readable performance**: make the common path fast with optimizations a researcher can read and
-   undo (see "Performance policy").
+## Setup
 
-### Mainstream paradigm we track
+```bash
+pip install -e ".[dev,wm]"     # dev: pytest, ruff; wm: h5py, hdf5plugin, numpy
+```
 
-- **Action-conditioned latent world models**: LeWM-style end-to-end JEPA with SIGReg, plus the
-  closely related variants (residual/token predictors, DINO-WM-style frozen features, LpWM/RDMReg).
-- **Representation JEPAs**: I-JEPA and V-JEPA as reference recipes.
-- Add a new method only when it is mainstream (a recognized paper with official code) and fits
-  the shared building blocks. Every method documents its differences from the official code.
+Optional extras: `viz` (matplotlib), `logging` (wandb).
 
-### Reference benchmark (the north star)
+## Commands
 
-- **Reproduce LeWM on PushT**: train with `recipes/train_wm.py` on the official
-  `quentinll/lewm-pusht` data at the paper's configuration, evaluate closed-loop planning success
-  with the official protocol (stable-worldmodel), report at least 3 seeds as mean ± 95% CI next to
-  the paper's number.
-- Until that row exists, the README must say the baseline is **not yet reproduced**. Other
-  benchmarks come after this one, on the same harness.
+```bash
+ruff check .                   # Lint (also run by CI)
+pytest -v                      # Full CPU test suite
+pytest tests/test_models.py    # One area
+git diff --check               # Whitespace check before committing
+python recipes/train_wm.py --synthetic --epochs 1   # Recipe smoke run
+```
 
-### Performance policy
+CI (`.github/workflows/ci.yml`) runs lint, tests, and recipe smoke runs on Python 3.12 with the
+latest PyTorch (the required `test` job), and the tests on the minimum versions, Python 3.10 with
+PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
 
-- **In scope**: PyTorch-native optimizations: SDPA/flash attention, `torch.compile`, AMP
-  (bf16/fp16), fused optimizers, CUDA-graph-friendly shapes, vectorized or fused math in hot paths
-  (e.g. the SIGReg/RDMReg statistics), avoiding redundant work (e.g. per-frame AdaLN), and GPU-side
-  data preprocessing.
-- **Custom kernels** (e.g. a small Triton kernel) only when all hold: one self-contained file, an
-  automatic pure-PyTorch fallback, a numerical-equivalence test, and a measured speedup with
-  `recipes/bench_speed.py` reported in the PR.
-- **Out of scope**: serving/inference-engine infrastructure in the style of vLLM or SGLang (paged
-  caches, request schedulers, custom runtimes), C++/CUDA extensions that need a build step, and
-  kernel collections that the training recipes do not use.
+## Architecture rules
 
-### Scope that comes later, in order
+- **Library (`cleanjepa/`)**:
+  - Depends only on `torch`. Optional dependencies are imported inside the function that needs them.
+  - Modules are flat and self-contained (no deep inheritance) and never import from `recipes/`.
+  - Public classes and functions document tensor shapes and keep stable signatures, so they can be
+    reused on their own.
+- **Recipes (`recipes/`)**:
+  - Every recipe keeps an explicit PyTorch loop (`loss.backward()`, `optimizer.step()`). Shared
+    helpers are plain functions; never add a trainer class that hides the loop.
+  - Command-line flags are the configuration. Resolve defaults before training and save the resolved
+    values in the checkpoint.
+- **Training recipes follow `recipes/train_wm.py`**:
+  - Seed every epoch from `(seed, epoch)` so resume is exact.
+  - Refuse a resume that changes the experiment (`check_resume`).
+  - Record provenance and the dataset fingerprint in checkpoints.
+  - Compile after loading a checkpoint.
+  - Log validation on held-out episodes.
+- **Backward compatibility**: a new setting that changes computation without changing parameter
+  shapes (an activation, an attention topology, a quadrature) must default to the old behavior when
+  an older checkpoint lacks it (see `LEGACY_ARGS` and `eval_wm.build_model`).
+- **Fidelity**: every method states its paper in the module docstring, and every recipe lists its
+  remaining differences from the official code in its docstring and in the README.
 
-Training infrastructure, environments and games, more methods, and a leaderboard all matter for the
-project's growth. They are sequenced, not excluded: each builds on the one before it.
+## Performance implementation rules
 
-- **Small built-in environments and games** (e.g. Slingshot Courier, now on
-  `feat/slingshot-courier`): fast, oracle-backed diagnostics for planners, probes, and surprise
-  tests. Each needs a verified oracle near 100% success and an evaluation protocol that matches its
-  success rule before its numbers count.
-- **More methods**: new mainstream JEPAs on the shared building blocks and evaluated on the same
-  harness, each with documented differences from the official code.
-- **Experiment tooling and configuration**: paper presets, a light config layer, launch and sweep
-  helpers. Recipes keep their explicit training loop: helpers are plain functions, never a trainer
-  class that hides `loss.backward()` and `optimizer.step()`.
-- **Leaderboard**: generated from `cleanjepa.result/v1` files; a row needs at least 3 seeds,
-  provenance, and a reproducible command.
+- Use PyTorch-native optimizations:
+  - attention: `scaled_dot_product_attention`
+  - compilation and precision: `torch.compile` (via `maybe_compile`), AMP, fused AdamW (`make_adamw`)
+  - hot paths: vectorized math (e.g. SIGReg and RDMReg statistics) and avoiding redundant work (e.g.
+    per-frame AdaLN)
+  - data: GPU-side preprocessing (`gpu_normalize_pixels`)
+- A custom kernel (e.g. Triton) is allowed only with all of the following:
+  - one self-contained file
+  - an automatic pure-PyTorch fallback
+  - a test that checks numerical equivalence with that fallback
+  - a measured speedup from `recipes/bench_speed.py`, reported in the PR
+- Do not add serving or inference-engine infrastructure (paged caches, request schedulers, custom
+  runtimes in the style of vLLM or SGLang), C++/CUDA extensions that need a build step, or kernels
+  that no recipe uses.
 
-Still out of scope: serving/inference-engine infrastructure (see "Performance policy").
+## Code style
 
-### Roadmap
-
-Revisit this order at the end of every milestone and record any change here.
-
-| Milestone | Goal | Depends on | Done when |
-|---|---|---|---|
-| M1 Foundations | Core modules, recipes, provenance, held-out validation, probes, DDP, CI on min/latest versions | — | Done |
-| M2 Reference reproduction | LeWM on PushT, end to end; first paper preset and the PushT environment adapter | M1 | Closed-loop success, ≥3 seeds, mean ± 95% CI vs. the paper, exact commands in the README |
-| M3 Readable performance | Faster training and planning on one GPU | M2 (a fixed baseline to measure against) | `bench_speed.py` tables before/after each optimization, with equivalence tests |
-| M4 Built-in environments | Slingshot Courier and similar small games as fast diagnostics | M2 evaluation protocol | Oracle near 100%, stop-aware planning protocol, probe and surprise results with ≥3 seeds |
-| M5 More methods | DINO-WM-style, LpWM, token predictors; I-JEPA/V-JEPA probes; new mainstream JEPAs | M2–M4 harness | Each with a documented, reproduced row on PushT and the built-in environments |
-| M6 Experiment tooling | Paper presets, config layer, launch/sweep helpers | M5 (known shared settings) | Every reproduced row re-runs from one preset command; recipes keep explicit loops |
-| M7 Leaderboard | Public results table across methods and environments | M5, M6 | Generated from result files in CI; every row reproducible |
-
-Why this order: a reproduced reference baseline (M2) is what makes later numbers trustworthy;
-speeding it up first (M3) benefits every later method; environments (M4) give cheap diagnostics
-before methods multiply (M5); configuration (M6) is designed once the shared settings are known;
-a leaderboard (M7) needs several reproduced methods.
-
-Work outside the current milestone needs an explicit decision from the maintainer before it starts.
-
-## 1. Design Philosophy
-
-- **Thin composable building blocks (`cleanjepa/`) + standalone recipes (`recipes/`)**:
-  - Core `cleanjepa/` depends **only on `torch`** (no Hydra, no Lightning, no heavy training frameworks).
-  - Every module should be concise, self-contained, flat (avoid deep inheritance trees), and readable in minutes.
-  - Every recipe in `recipes/` must have an explicit PyTorch training loop (`loss.backward()`, `optimizer.step()`) so researchers can inspect and hack any line directly.
-- **Reproducibility & honesty**:
-  - Never fabricate benchmark numbers or commit placeholder/mock results.
-  - Every published benchmark row must state dataset, epochs, seeds, evaluation protocol, and the commit; use the `cleanjepa.result/v1` format and `recipes/summarize_results.py`.
-
-## 2. Code Style & Standards
-
-- **Python**: `>= 3.10`, `from __future__ import annotations` in all package modules.
-- **Formatting & Linting**: `ruff` with `line-length = 100`. Keep imports sorted (`I`), no unused imports (`F`), clean modern syntax (`UP`).
-- **Type hints**: Annotate all public function/method signatures (`torch.Tensor`, return types, optional args with `X | None`).
-- **Tensor shape clarity**:
-  - Always document expected input/output tensor shapes in docstrings and key reshape/permute lines using standard axes: `B` (batch), `T` (time/frames), `N` (spatial tokens), `D` (embedding dim), `K` (blocks), `S` (planner samples), `A` (action dim).
-  - Use explicit `.reshape(...)` / `.permute(...)` / `.transpose(...)` in pure PyTorch (no `einops` dependency in core).
+- **Python**: `>= 3.10`, `from __future__ import annotations` in every package module (including
+  `__init__.py`).
+- **Lint**: `ruff` with `line-length = 100`; sorted imports (`I`), no unused imports (`F`), modern
+  syntax (`UP`).
+- **Type hints**: annotate every public signature (`torch.Tensor`, return types, `X | None`).
+- **Tensor shapes**:
+  - Document input and output shapes in docstrings and at key reshape/permute lines, with the
+    standard axes `B` (batch), `T` (time), `N` (spatial tokens), `D` (embedding), `K` (blocks),
+    `S` (planner samples), and `A` (action dim).
+  - Use explicit `.reshape` / `.permute` / `.transpose` (no `einops` in the library).
 - **Numerical safety**:
-  - Cast loss/regularizer statistics to `.float()` (FP32) under AMP/bf16.
-  - Guard divisions and square roots with explicit `eps` or `.clamp_min(...)`.
+  - Compute loss and regularizer statistics in FP32 under AMP. Regularizers disable autocast
+    internally (`disable_autocast`).
+  - Guard divisions and square roots with `eps` or `.clamp_min(...)`.
+- **PyTorch 2.1 compatibility**: when autocast is disabled, pass `torch.bfloat16` as its dtype;
+  PyTorch 2.1 rejects other CPU autocast dtypes even when disabled.
 
-## 3. Comment & Docstring Conventions
+## Comments and docstrings
 
-- **Language**: All code, docstrings, comments, README, and commit messages in **English** (open-source standard).
-- **Docstrings**: Concise Google-style docstrings for every public class and function (`Args`, `Returns`, tensor shapes).
-- **Explain *why*, not *what***: Comment non-obvious mathematical invariants, failure modes (e.g. why token SIGReg must never pool `B * N`), or paper references; skip trivial comments that restate the code.
-- **Paper citations**: Reference papers concisely by name/venue in module docstrings (e.g., `LeJEPA / LeWM`, `I-JEPA`, `Rectified LpJEPA / LpWM`, `VICReg`).
+- English for all code, docstrings, comments, docs, and commit messages.
+- Concise Google-style docstrings for every public class and function (`Args`, `Returns`, shapes).
+- Explain *why*, not *what*: comment non-obvious invariants and failure modes (e.g. why token SIGReg
+  must never pool `B * N`); skip comments that restate the code.
+- Cite papers by name in module docstrings (e.g. `LeJEPA / LeWM`, `I-JEPA`, `Rectified LpJEPA / LpWM`).
 
-## 4. Repository Hygiene (What NEVER Goes Into Git)
+## Testing instructions
 
-- **Never commit** internal discussion notes, chat transcripts, scratch markdown reports, draft brainstorming files, credentials/keys, checkpoints (`*.pt`, `*.ckpt`), datasets (`*.h5`), logs (`*.log`), videos (`*.mp4`), or `.DS_Store`.
-- Keep `.gitignore` strict so `git status` stays clean.
+- Add or update tests for every change, in the file for its area:
+  - `test_models.py`, `test_regularizers.py`, `test_planners.py`, `test_data.py`
+  - `test_evaluation.py`, `test_train_wm.py`, `test_eval_wm.py`, `test_masked_recipes.py`, `test_infra.py`
+- Prefer known-answer tests (closed forms, exact dynamics, hand-computed values) over shape and
+  finiteness checks. Bugs here have passed shape-only tests before.
+- Recipe changes need an end-to-end test, and exact resume where the recipe supports resume.
+- Tests must run on CPU in seconds. GPU-only paths (CUDA AMP, real `torch.compile`, multi-GPU) need a
+  short manual GPU smoke run before release, because CI cannot cover them.
+- Before committing: `ruff check .`, `pytest`, and `git diff --check` must pass.
 
-## 5. Testing & Verification
+## Results and data
 
-- Every new model, regularizer, planner, or recipe must include a fast CPU test in `tests/` (one file per area, shared helpers in `tests/helpers.py`). Prefer known-answer tests (closed forms, exact dynamics) over shape checks.
-- GPU-only paths (CUDA AMP, `torch.compile`, multi-GPU) need a short GPU smoke run before release; CI is CPU-only.
-- Before committing any meaningful change, run:
-  - `pytest` (or unit tests + recipe `--synthetic` smoke test)
-  - `ruff check .` (when installed)
-  - `git diff --check`
+- Never fabricate numbers or commit placeholder or mock results.
+- A reported number states its dataset, epochs, seeds used, evaluation protocol, and commit, using the
+  `cleanjepa.result/v1` format (`cleanjepa.results.make_result`). How many seeds to run is the user's
+  choice; `recipes/summarize_results.py` aggregates them when there are several.
+- Never commit datasets (`*.h5`), checkpoints (`*.pt`, `*.ckpt`), logs, videos, credentials,
+  scratch notes, or chat transcripts. Keep `.gitignore` strict so `git status` stays clean.
 
-## 6. Git Commit & Auto-Push Workflow
+## Branches, commits, and pushes
 
+- `main` holds the library. Work for a later roadmap milestone stays on its own branch (e.g.
+  `feat/slingshot-courier`) until the maintainer decides to merge it.
 - **Conventional Commits** (imperative English, subject ≤ 72 chars):
-  - `feat(<scope>): ...` — new module, regularizer, planner, or recipe
-  - `fix(<scope>): ...` — bug fix or numerical fix
-  - `refactor(<scope>): ...` — code restructuring without behavior change
-  - `docs: ...` — README, docstrings, guides
-  - `test: ...` — unit or smoke tests
-  - `ci: ...` — GitHub Actions / tooling config
-  - `chore: ...` — packaging, `.gitignore`, metadata
+  - `feat(<scope>)` for a new module, regularizer, planner, or recipe
+  - `fix(<scope>)` for a bug or numerical fix
+  - `refactor(<scope>)` for restructuring without a behavior change
+  - `docs`, `test`, `ci`, and `chore` (packaging, `.gitignore`, metadata)
 - **Scopes**: `models`, `reg`, `planners`, `data`, `recipes`, `tests`, `repo`.
-- **Auto-push policy**: After every meaningful, verified update (tests pass, `git diff --check` clean, no internal scratch files staged), commit with a clear Conventional Commit message and `git push origin main` immediately.
+- **Auto-push**: after every meaningful, verified update (tests pass, `git diff --check` is clean, no
+  scratch files staged), commit and `git push origin main`. The `main` branch requires the `test` CI
+  check, so check the CI result after pushing.

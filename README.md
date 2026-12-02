@@ -29,6 +29,12 @@
 
 ---
 
+## Goals
+
+CleanJepa aims to be a nanoGPT for JEPAs: lightweight, made of reusable building blocks, fast through readable PyTorch-native optimizations, and able to reproduce a published result end to end. The first reference target is LeWM on PushT, which **has not been reproduced yet**. See [ROADMAP.md](ROADMAP.md) for the milestones and their order.
+
+---
+
 ## Supported JEPA Matrix
 
 | Family / Variant | Representation | Predictor | Anti-Collapse / Change Reg | Recipe |
@@ -119,7 +125,7 @@ python recipes/eval_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --env pusht --data 
 
 - **Held-out episodes**: `train_wm.py` holds out `--val-fraction` (default 10%) of the episodes, chosen by `--val-split-seed` and independent of `--seed`, and logs `val_pred_loss` and `val_rollout_mse_*` after every epoch. Splitting by episode keeps overlapping windows of one trajectory out of both sides.
 - **State probe and surprise test**: `recipes/probe_wm.py` fits a ridge probe from latents to ground-truth state columns on training episodes and reports R^2 on held-out episodes, next to the same probe on an untrained model of identical architecture. It also reports the ROC AUC for telling real next frames from frames swapped in from another trajectory.
-- **Results**: probe and benchmark results use one JSON format (`cleanjepa.result/v1`) with config, dataset fingerprint, and provenance. `recipes/summarize_results.py` groups result files and reports mean ± 95% confidence interval across seeds.
+- **Results**: probe and benchmark results use one JSON format (`cleanjepa.result/v1`) with config, dataset fingerprint, and provenance. `recipes/summarize_results.py` groups result files and, when you ran several seeds, reports their mean ± 95% confidence interval.
 
 ```bash
 python recipes/probe_wm.py --ckpt runs/pusht_lewm/epoch_10.pt --data /path/to/pusht_c1.h5 --targets proprio --out results/probe_s0.json
@@ -232,7 +238,7 @@ CleanJepa/
 │   ├── train_wm.py          # Composable JEPA World Model training script
 │   ├── bench_speed.py       # Training-step speed benchmark with a fixed protocol
 │   ├── probe_wm.py          # State probe and surprise evaluation of a checkpoint
-│   ├── summarize_results.py # Mean ± 95% CI tables across seeds
+│   ├── summarize_results.py # Tables of result files (mean ± 95% CI over the seeds you ran)
 │   ├── eval_wm.py           # Planning evaluation preflight (no env rollouts yet)
 │   ├── demo_manifold.py     # One-command latent manifold & rollout visual demo
 │   ├── train_ijepa.py       # I-JEPA with official multi-block masking and schedules
