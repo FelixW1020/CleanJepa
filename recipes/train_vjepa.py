@@ -27,7 +27,6 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 from torch.utils.data import DataLoader, RandomSampler
 
 from cleanjepa import (
@@ -40,37 +39,10 @@ from cleanjepa import (
     run_metadata,
 )
 from cleanjepa.data import HDF5TrajectoryDataset, ToyTrajectoryDataset
-from cleanjepa.models.vit import TransformerBlock
+from cleanjepa.models import MaskedPredictor
 
 RESUME_FREE_ARGS = {"resume", "save_dir", "compile", "num_workers"}
 MASK_GROUPS = ((8, 0.15), (2, 0.7))  # (number of blocks, spatial scale of each block)
-
-
-class VideoMaskedPredictor(nn.Module):
-    """Lightweight ViT predictor mapping visible 3D tubelets + target positions -> target latents."""
-
-    def __init__(self, num_tokens: int, enc_dim: int, pred_dim: int = 192, depth: int = 4, heads: int = 3):
-        super().__init__()
-        self.in_proj = nn.Linear(enc_dim, pred_dim)
-        self.mask_token = nn.Parameter(torch.zeros(1, 1, pred_dim))
-        self.pos_embed = nn.Parameter(torch.zeros(1, num_tokens, pred_dim))
-        self.blocks = nn.ModuleList([TransformerBlock(pred_dim, heads) for _ in range(depth)])
-        self.norm = nn.LayerNorm(pred_dim)
-        self.out_proj = nn.Linear(pred_dim, enc_dim)
-        nn.init.trunc_normal_(self.mask_token, std=0.02)
-        nn.init.trunc_normal_(self.pos_embed, std=0.02)
-
-    def forward(self, ctx_tokens: torch.Tensor, ctx_idx: torch.Tensor, tgt_idx: torch.Tensor) -> torch.Tensor:
-        """ctx_tokens: (B, Mc, D_enc); ctx_idx: (B, Mc); tgt_idx: (B, Mt) -> (B, Mt, D_enc)."""
-        B, M_ctx, _ = ctx_tokens.shape
-        D_p = self.pos_embed.size(-1)
-        pos = self.pos_embed.expand(B, -1, -1)
-        ctx_pos = torch.gather(pos, 1, ctx_idx.unsqueeze(-1).expand(-1, -1, D_p))
-        tgt_pos = torch.gather(pos, 1, tgt_idx.unsqueeze(-1).expand(-1, -1, D_p))
-        x = torch.cat([self.in_proj(ctx_tokens) + ctx_pos, self.mask_token + tgt_pos], dim=1)
-        for blk in self.blocks:
-            x = blk(x)
-        return self.out_proj(self.norm(x[:, M_ctx:]))
 
 
 def sample_group_masks(
@@ -157,7 +129,7 @@ def main() -> None:
     encoder = VideoViTEncoder(args.num_frames, args.img_size, args.patch_size, args.tubelet_size,
                               embed_dim=args.embed_dim, depth=args.depth, heads=args.heads).to(device)  # fmt: skip
     ema = EMAEncoder(encoder).to(device)
-    predictor = VideoMaskedPredictor(encoder.num_tokens, args.embed_dim, args.embed_dim, args.pred_depth, args.heads).to(device)
+    predictor = MaskedPredictor(encoder.num_tokens, args.embed_dim, args.embed_dim, args.pred_depth, args.heads).to(device)
     params = [p for m in (encoder, predictor) for p in m.parameters()]
     groups = [
         {"params": [p for p in params if p.ndim > 1], "decay": True},
