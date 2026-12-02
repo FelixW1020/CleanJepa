@@ -1,12 +1,14 @@
-"""cleanjepa.checkpoint (world-model checkpoint loading) and the recipes/eval_wm.py preflight."""
+"""cleanjepa.checkpoint (world-model checkpoint loading) and recipes/eval_wm.py (swm planning evaluation)."""
 
 import json
 import sys
+import types
 
 import pytest
 import torch
 from helpers import _load_recipe, _NormalizedDataset, _placeholder_data, _train
 
+from cleanjepa.accel import IMAGENET_MEAN, IMAGENET_STD
 from cleanjepa.checkpoint import (
     CHECKPOINT_FORMAT,
     build_world_model,
@@ -72,44 +74,221 @@ def test_load_world_model_applies_legacy_defaults(tmp_path):
     assert resolve_config({"args": {**TINY_CFG, "synthetic": True}})["patch_size"] == 7  # Missing = default.
 
 
-def test_eval_preflight_reports_no_benchmark_result(monkeypatch, tmp_path, capsys):
+def _write_eval_h5(path, lengths=(28, 10), episode_ids=(7, 3), size=8):
+    """Episodes as contiguous rows; pixel values and states encode the row index."""
+    import h5py
+    import numpy as np
+
+    rows = sum(lengths)
+    with h5py.File(path, "w") as f:
+        f["episode_idx"] = np.repeat(episode_ids, lengths)
+        f["step_idx"] = np.concatenate([np.arange(n) for n in lengths])
+        f["action"] = np.zeros((rows, 2), dtype=np.float32)
+        f["pixels"] = np.arange(rows, dtype=np.uint8)[:, None, None, None] * np.ones((1, size, size, 3), np.uint8)
+        f["state"] = np.arange(rows * 7, dtype=np.float32).reshape(rows, 7)
+        f["proprio"] = np.arange(rows * 4, dtype=np.float32).reshape(rows, 4)
+    return str(path)
+
+
+def test_select_starts_matches_lewm_sampler():
+    np = pytest.importorskip("numpy")
+    eval_wm = _load_recipe("eval_wm")
+    # Episode 5 has steps 0..3 (valid starts 0..2 for goal_offset 1), episode 9 steps 0..2 (valid 0..1).
+    episodes = np.array([5, 5, 5, 5, 9, 9, 9])
+    steps = np.array([0, 1, 2, 3, 0, 1, 2])
+    # Valid rows are [0, 1, 2, 4, 5]. LeWM samples from range(len(valid) - 1), so asking for 4 of them
+    # returns the first four for every seed and never the last valid row 5.
+    for seed in range(5):
+        rows, eps, starts = eval_wm.select_starts(episodes, steps, goal_offset=1, num_eval=4, seed=seed)
+        assert rows.tolist() == [0, 1, 2, 4]
+        assert eps.tolist() == [5, 5, 5, 9] and starts.tolist() == [0, 1, 2, 0]
+
+    rows, _, _ = eval_wm.select_starts(episodes, steps, goal_offset=1, num_eval=2, seed=42)
+    valid = np.array([0, 1, 2, 4, 5])
+    assert rows.tolist() == np.sort(valid[np.random.default_rng(42).choice(4, size=2, replace=False)]).tolist()
+    with pytest.raises(SystemExit, match="Only 4 selectable start states"):
+        eval_wm.select_starts(episodes, steps, goal_offset=1, num_eval=5, seed=0)
+
+
+def test_hdf5_eval_dataset_serves_exact_rows(tmp_path):
     h5py = pytest.importorskip("h5py")
     pytest.importorskip("hdf5plugin")
     np = pytest.importorskip("numpy")
+    eval_wm = _load_recipe("eval_wm")
+    # Episode 7 occupies rows 0..5, episode 3 rows 6..9.
+    ds = eval_wm.HDF5EvalDataset(_write_eval_h5(tmp_path / "eval.h5", lengths=(6, 4)))
+    assert ds.column_names == ["pixels", "state", "proprio", "action"]
+
+    # world.evaluate asks for steps start .. start + goal_offset of each episode.
+    chunks = ds.load_chunk(np.array([3, 7]), np.array([1, 2]), np.array([4, 4]))
+    assert len(chunks) == 2
+    for chunk, want in zip(chunks, [[7, 8, 9], [2, 3]], strict=True):
+        px = chunk["pixels"]
+        assert isinstance(px, torch.Tensor) and px.dtype == torch.uint8 and px.shape == (len(want), 3, 8, 8)
+        assert px[:, 0, 0, 0].tolist() == want and px[:, 2, 7, 7].tolist() == want
+        assert torch.equal(chunk["state"], torch.tensor(want, dtype=torch.float32)[:, None] * 7 + torch.arange(7.0))
+        assert chunk["proprio"].shape == (len(want), 4) and chunk["action"].shape == (len(want), 2)
+    with pytest.raises(IndexError, match="Episode 3 has 4 steps"):
+        ds.load_chunk(np.array([3]), np.array([2]), np.array([5]))
+
+    # The row of (episode, step) is computed as offset + step, so shuffled rows must be refused.
+    bad = tmp_path / "bad.h5"
+    with h5py.File(bad, "w") as f:
+        f["episode_idx"] = np.array([0, 0, 1])
+        f["step_idx"] = np.array([1, 0, 0])
+        f["pixels"] = np.zeros((3, 8, 8, 3), np.uint8)
+        f["state"] = np.zeros((3, 7), np.float32)
+    with pytest.raises(ValueError, match="contiguous"):
+        eval_wm.HDF5EvalDataset(str(bad))
+
+
+class _StubPlanner:
+    """Returns plan[b, t, k] = 100 * call + 10 * t + k for every batch item and records its inputs."""
+
+    def __init__(self, horizon):
+        self.horizon, self.calls = horizon, []
+
+    def plan(self, init_pixels, goal_pixels, action_dim):
+        self.calls.append((init_pixels, goal_pixels))
+        t = torch.arange(self.horizon, dtype=torch.float32)[:, None]
+        k = torch.arange(action_dim, dtype=torch.float32)
+        return (100.0 * len(self.calls) + 10.0 * t + k).expand(init_pixels.size(0), -1, -1)
+
+
+def _fake_env(num_envs, raw_dim):
+    return types.SimpleNamespace(
+        num_envs=num_envs,
+        action_space=types.SimpleNamespace(shape=(num_envs, raw_dim)),
+        single_action_space=types.SimpleNamespace(shape=(raw_dim,)),
+    )
+
+
+def test_planning_policy_buffers_denormalizes_and_skips_finished_envs():
+    np = pytest.importorskip("numpy")
+    eval_wm = _load_recipe("eval_wm")
+    mean, std = torch.tensor([1.0, 2.0]), torch.tensor([3.0, 4.0])
+    planner = _StubPlanner(horizon=3)
+    # Blocks of 2 raw 2-D actions; 2 of the 3 planned blocks are kept, so 4 env steps per plan.
+    policy = eval_wm.PlanningPolicy(planner, mean, std, img_size=8, action_block=2, receding_horizon=2)
+    with pytest.raises(ValueError, match="3 dims"):
+        policy.set_env(_fake_env(3, 3))
+    policy.set_env(_fake_env(3, 2))
+
+    pixels = np.zeros((3, 2, 8, 8, 3), np.uint8)
+    pixels[0, -1] = 255  # Env 0's newest frame is white; its older frame stays black.
+    info = {"pixels": pixels, "goal": np.zeros((3, 1, 8, 8, 3), np.uint8)}
+
+    def expected(call):
+        # Raw step 2t + j is (k = 2j, 2j + 1) of block t, de-normalized with the checkpoint's stats.
+        steps = [[100.0 * call + 10 * t + 2 * j + d for d in range(2)] for t in range(2) for j in range(2)]
+        return np.array(steps) * std.numpy() + mean.numpy()  # (4, 2)
+
+    first = expected(1)
+    for step in range(4):
+        out = policy.get_action(info)
+        assert out.shape == (3, 2) and out.dtype == np.float32
+        np.testing.assert_allclose(out, np.repeat(first[step][None], 3, axis=0), rtol=1e-6)
+    assert len(planner.calls) == 1
+    init, goal = planner.calls[0]
+    assert init.shape == (3, 1, 3, 8, 8) and goal.shape == (3, 1, 3, 8, 8)
+    imagenet_mean, imagenet_std = torch.tensor(IMAGENET_MEAN), torch.tensor(IMAGENET_STD)
+    white = (1 - imagenet_mean) / imagenet_std
+    assert torch.allclose(init[0, 0, :, 0, 0], white) and torch.allclose(init[1, 0, :, 0, 0], -imagenet_mean / imagenet_std)
+    assert torch.allclose(goal[:, 0, :, 3, 3], (-imagenet_mean / imagenet_std).expand(3, 3))
+
+    # The buffers are empty: envs 0 and 2 replan together, env 1 has terminated and gets NaN.
+    info["terminated"] = np.array([False, True, False])
+    second = expected(2)
+    for step in range(4):
+        out = policy.get_action(info)
+        assert np.isnan(out[1]).all()
+        np.testing.assert_allclose(out[[0, 2]], np.repeat(second[step][None], 2, axis=0), rtol=1e-6)
+    assert len(planner.calls) == 2 and planner.calls[1][0].shape[0] == 2
+    assert torch.allclose(planner.calls[1][0][0, 0, :, 0, 0], white)  # Env 0 is still the first row.
+
+    info["terminated"] = np.array([True, True, True])
+    assert np.isnan(policy.get_action(info)).all() and len(planner.calls) == 2
+
+
+def _fake_swm(record):
+    """A stand-in for stable_worldmodel that drives the policy the way World.evaluate does."""
+    import numpy as np
+
+    class World:
+        def __init__(self, env_name, num_envs, image_shape, max_episode_steps):
+            record.update(env_name=env_name, num_envs=num_envs, image_shape=image_shape, max_steps=max_episode_steps)
+            self.envs = _fake_env(num_envs, 2)
+
+        def set_policy(self, policy):
+            self.policy = policy
+            policy.set_env(self.envs)
+
+        def evaluate(self, dataset, episodes_idx, start_steps, goal_offset, eval_budget, callables, video):
+            assert self.envs.num_envs == len(episodes_idx) and video is None
+            record.update(episodes=list(episodes_idx), starts=list(start_steps), callables=callables)
+            starts = np.asarray(start_steps)
+            chunks = dataset.load_chunk(np.asarray(episodes_idx), starts, starts + goal_offset + 1)
+            assert all("state" in c and len(c["state"]) == goal_offset + 1 for c in chunks)
+            pixels = np.stack([c["pixels"][:1].permute(0, 2, 3, 1).numpy() for c in chunks])  # (E, 1, H, W, C)
+            goal = np.stack([c["pixels"][-1:].permute(0, 2, 3, 1).numpy() for c in chunks])
+            terminated = np.zeros(len(chunks), dtype=bool)
+            for t in range(eval_budget):
+                action = self.policy.get_action({"pixels": pixels, "goal": goal, "terminated": terminated.copy()})
+                assert action.shape == (len(chunks), 2)
+                assert np.isfinite(action[~terminated]).all() and np.isnan(action[terminated]).all()
+                terminated[0] |= t == 1  # Task 0 reaches its goal at step 1.
+            return {"success_rate": 100.0 * terminated.mean(), "episode_successes": terminated, "seeds": None}
+
+    return types.SimpleNamespace(World=World)
+
+
+def test_eval_wm_dry_run_and_closed_loop(monkeypatch, tmp_path, capsys):
+    pytest.importorskip("h5py")
+    pytest.importorskip("hdf5plugin")
+    pytest.importorskip("numpy")
     train_wm = _load_recipe("train_wm")
     monkeypatch.setattr(train_wm, "HDF5TrajectoryDataset", _NormalizedDataset)
     _train(monkeypatch, train_wm, "--data", _placeholder_data(tmp_path), "--epochs", "1", "--save-dir", str(tmp_path / "real"))
     _train(monkeypatch, train_wm, "--synthetic", "--epochs", "1", "--save-dir", str(tmp_path / "synthetic"))
 
-    # Only steps 0 and 1 of the 27-step episode have a goal 25 steps later. The other is too short.
-    data = tmp_path / "data.h5"
-    with h5py.File(data, "w") as f:
-        f["episode_idx"] = np.repeat([7, 3], [27, 10])
-        f["step_idx"] = np.concatenate([np.arange(27), np.arange(10)])
-        f["action"] = np.zeros((37, 2), dtype=np.float32)
+    # Steps 0..2 of the 28-step episode have a goal 25 steps later, and LeWM's sampler can pick two of
+    # them; the 10-step episode is too short.
+    data = _write_eval_h5(tmp_path / "data.h5")
     eval_wm, out = _load_recipe("eval_wm"), tmp_path / "result.json"
 
-    def run(run_name, num_eval):
-        argv = ["eval_wm.py", "--ckpt", str(tmp_path / run_name / "epoch_01.pt"), "--env", "pusht", "--data", str(data)]
-        monkeypatch.setattr(sys, "argv", [*argv, "--num-eval", num_eval, "--out", str(out)])
+    def run(run_name, num_eval, *extra):
+        argv = ["eval_wm.py", "--ckpt", str(tmp_path / run_name / "epoch_01.pt"), "--env", "pusht", "--data", data]
+        monkeypatch.setattr(sys, "argv", [*argv, "--num-eval", num_eval, "--out", str(out), *extra])
         eval_wm.main()
 
     capsys.readouterr()
-    run("real", "2")
+    run("real", "2", "--dry-run")
     result = json.loads(out.read_text())
-    assert result["status"] == "preflight_only"
-    assert result["has_action_stats"] is True
-    assert "success_rate" not in result and "eval_time_s" not in result
+    assert result["schema"] == "cleanjepa.result/v1" and result["status"] == "preflight_only"
+    assert result["has_action_stats"] is True and result["metrics"] == {}
+    assert result["config"]["tasks"] == {"rows": [0, 1], "episodes": [7, 7], "start_steps": [0, 1]}
+    assert result["config"]["protocol"]["goal_offset"] == 25 and result["data"]["fingerprint"]
     stdout = capsys.readouterr().out
-    assert "No environment rollouts were run" in stdout
-    assert "%" not in stdout
+    assert "No environment rollouts were run" in stdout and "%" not in stdout
 
-    with pytest.raises(SystemExit, match="Only 2 valid start states"):
-        run("real", "3")
+    with pytest.raises(SystemExit, match="Only 2 selectable start states"):
+        run("real", "3", "--dry-run")
     with pytest.raises(SystemExit, match="synthetic"):
-        run("synthetic", "2")
+        run("synthetic", "2", "--dry-run")
     with pytest.raises(SystemExit, match="frameskip"):
         eval_wm.check_compatible({"frameskip": 1}, action_dim=10, raw_action_dim=2, action_block=5)
     with pytest.raises(SystemExit, match="action_dim"):
         eval_wm.check_compatible({"frameskip": 5}, action_dim=10, raw_action_dim=3, action_block=5)
 
+    # Without --dry-run the swm World runs the tasks; a fake module checks the wiring end to end.
+    record = {}
+    monkeypatch.setitem(sys.modules, "stable_worldmodel", _fake_swm(record))
+    run("real", "2", "--num-samples", "4", "--topk", "2", "--n-steps", "1", "--eval-budget", "6")
+    assert record["env_name"] == "swm/PushT-v1" and record["num_envs"] == 2 and record["max_steps"] == 12
+    assert record["image_shape"] == (224, 224) and record["episodes"] == [7, 7] and record["starts"] == [0, 1]
+    assert record["callables"] == eval_wm.STATE_CALLABLES
+    result = json.loads(out.read_text())
+    assert result["kind"] == "plan_swm" and result["episode_successes"] == [True, False]
+    assert result["metrics"]["success_rate"] == 0.5 and result["metrics"]["num_success"] == 1
+    # Each plan covers 5 blocks x 5 steps = 25 env steps, so 6 steps need a single planner call.
+    assert result["metrics"]["planner_calls"] == 1
