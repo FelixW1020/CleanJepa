@@ -136,7 +136,7 @@ def surprise_scores(model: JEPAWorldModel, pixels: torch.Tensor, actions: torch.
     """
     H, T = model.history_size, pixels.size(1)
     if T <= H:
-        raise ValueError(f"Need more than history_size={H} frames, got T={T}")
+        raise ValueError(f"Need more than history_size={H} frames, got {T}")
     with eval_mode(model):
         emb = model.encode_pixels(pixels).float()  # (B, T, D) or (B, T, N, D)
         act = model.encode_actions(actions)
