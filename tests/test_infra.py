@@ -71,6 +71,7 @@ def test_run_metadata_records_the_device_the_run_used(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda device=None: "Fake GPU")
+    monkeypatch.setattr(torch.backends.cudnn, "version", lambda: None)  # The real one needs a visible GPU.
     monkeypatch.setattr(provenance.platform, "processor", lambda: "Fake CPU")
     assert provenance.run_metadata()["device"] == "Fake GPU"  # No device given: the current behavior.
     assert provenance.run_metadata(torch.device("cuda"))["device"] == "Fake GPU"
@@ -161,6 +162,12 @@ def test_pick_device_prefers_cuda_then_mps_then_cpu(monkeypatch):
         monkeypatch.setattr(torch.backends.mps, "is_available", lambda mps=mps: mps)
         assert pick_device("auto").type == expected
     assert pick_device("cpu") == torch.device("cpu")
+
+
+def test_suite_is_pinned_to_the_cpu():
+    # conftest.py: recipes under test pick "auto" devices, and their known answers assume the CPU.
+    assert pick_device("auto") == torch.device("cpu")
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == ""
 
 
 def test_pick_device_refuses_an_unavailable_backend(monkeypatch):
