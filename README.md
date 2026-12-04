@@ -29,20 +29,14 @@
 A JEPA learns by predicting the representation of what it cannot see, instead of reconstructing
 pixels. JEPA world models go one step further: they predict the next latent state from an action,
 then plan by searching for actions whose predicted future matches a goal image.
+CleanJepa builds both:
 
-CleanJepa implements this family in plain PyTorch, in the spirit of
-[nanoGPT](https://github.com/karpathy/nanoGPT) and [CleanRL](https://github.com/vwxyzjn/cleanrl).
-The library is about 2,000 lines with `torch` as its only dependency, and every training script is
-a single file you can read top to bottom.
-
-- **Plain PyTorch.** No trainer classes, config systems, or custom runtimes between you and the
-  math.
-- **Reusable blocks.** Encoders, predictors, anti-collapse regularizers, planners, and evaluation
-  tools import on their own, with tensor shapes documented on every public function.
-- **One file per recipe.** Each recipe keeps its training loop in view, from data to
-  `loss.backward()` and `optimizer.step()`.
-- **Fast without magic.** Flash attention through SDPA, `torch.compile`, mixed precision, fused
-  AdamW, and multi-GPU training with `torchrun`.
+- **Plain PyTorch.** Only `torch`. No trainer classes, no config system, no custom runtime.
+- **One file per recipe.** The whole training loop in view, from data to `optimizer.step()`.
+- **Reusable blocks.** Encoders, predictors, regularizers, planners, and evaluation, each usable on
+  its own, with documented tensor shapes.
+- **Fast.** SDPA flash attention, `torch.compile`, mixed precision, fused AdamW, and multi-GPU with
+  `torchrun`.
 
 ## World model's first exam
 
