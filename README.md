@@ -59,10 +59,6 @@ CleanJepa builds both:
 | L4 | [grid9-l4-stochastic](https://huggingface.co/datasets/CleanJepa/grid9-l4-stochastic) | Moves slip half the time | Two-outcome dynamics |
 | L5 | [grid9-l5-wind](https://huggingface.co/datasets/CleanJepa/grid9-l5-wind) | Hidden per-episode wind | Partial observability |
 
-Each model trains with `train_wm.py --preset <method> --frameskip 1` (10 epochs) and plans with
-`eval_grid9.py` (CEM MPC on 50 start/goal tasks per level). Raw results, training logs, and the
-exact commands: [CleanJepa/results](https://huggingface.co/datasets/CleanJepa/results/tree/main/grid9/2026-12-04).
-
 ## Quick start
 
 Train LeWM on Grid9 L1 (the maze), then plan with it:
