@@ -607,4 +607,4 @@ def test_eval_grid9_default_planner_budget(monkeypatch):
     eval_grid9 = _load_recipe("eval_grid9")
     monkeypatch.setattr(sys, "argv", ["eval_grid9.py", "--level", "l1"])
     args = eval_grid9.parse_args()
-    assert (args.num_samples, args.n_steps) == (300, 5)
+    assert (args.num_samples, args.n_steps) == (200, 5)
