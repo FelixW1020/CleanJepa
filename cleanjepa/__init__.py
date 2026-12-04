@@ -67,6 +67,9 @@ from cleanjepa.results import load_results, make_result, summarize, write_result
 # Utilities
 from cleanjepa.utils import eval_mode
 
+# Worlds
+from cleanjepa.worlds import Grid9World
+
 __version__ = "0.1.0"
 
 __all__ = [
@@ -130,4 +133,6 @@ __all__ = [
     "write_result",
     # Utilities
     "eval_mode",
+    # Worlds
+    "Grid9World",
 ]
