@@ -125,9 +125,9 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
 - Keep the README short: what the project is, how to install and run it, the methods table, the
   planning results, and a library example. Planning results are the only place for numbers: the
   Grid9 figure `assets/grid9_results.svg` ("World model's first exam"), one panel per level, one bar
-  per method plus random actions, linking to the raw results it summarizes (see "Results and data").
-  It is drawn from the result files by the plotting script archived with those raw results, never
-  edited by hand, and states its seeds and commit.
+  per method plus random actions. The README does not link the raw results. The figure is drawn
+  from the result files by the plotting script archived with those raw results in `CleanJepa/results`
+  (see "Results and data"), never edited by hand, and states its seeds and commit.
 
 ## Comments and docstrings
 
