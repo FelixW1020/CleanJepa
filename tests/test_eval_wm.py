@@ -601,3 +601,10 @@ def test_eval_grid9_writes_a_result(monkeypatch, tmp_path):
             assert set(metrics) == {"success_rate", "random/success_rate", "final_l1", "plan_ms"}
             assert metrics["success_rate"] in {0.0, 0.25, 0.5, 0.75, 1.0} and metrics["plan_ms"] > 0
             assert result["config"]["model"]["img_size"] == 24 and result["config"]["train_data"] == "grid_l1.h5"
+
+
+def test_eval_grid9_default_planner_budget(monkeypatch):
+    eval_grid9 = _load_recipe("eval_grid9")
+    monkeypatch.setattr(sys, "argv", ["eval_grid9.py", "--level", "l1"])
+    args = eval_grid9.parse_args()
+    assert (args.num_samples, args.n_steps) == (300, 5)

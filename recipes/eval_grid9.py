@@ -61,7 +61,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--horizon", type=int, default=8, help="Planning horizon.")
     p.add_argument("--budget", type=int, default=25, help="Executed steps per task.")
     p.add_argument("--num-samples", type=int, default=300, help="CEM/MPPI candidates per iteration.")
-    p.add_argument("--n-steps", type=int, default=30, help="Planner iterations per replanning step.")
+    p.add_argument("--n-steps", type=int, default=5, help="Planner iterations per replanning step.")
     p.add_argument("--max-batch", type=int, default=None, help="Candidate rollouts at once (bounds memory).")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", type=str, default="auto", help="auto (CUDA, then MPS, then CPU), cpu, mps, or cuda.")
