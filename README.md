@@ -49,7 +49,6 @@ CleanJepa builds both:
   <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_exam.svg?v=2" width="49%" alt="Animation: in each of the six Grid9 levels a world model imagines candidate rollouts, picks a plan, and acts in the real world until it reaches the goal" />
   <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_results.svg?v=3" width="49%" alt="Grid9 planning success rate per level: LeWM, LpWM, DINO-WM, and random actions" />
 </p>
-<p align="center"><sub>Raw results, logs, and the exact commands: <a href="https://huggingface.co/datasets/CleanJepa/results/tree/main/grid9/2026-12-04-cem200x5">CleanJepa/results</a></sub></p>
 
 | Level | Dataset | World | What it tests |
 |---|---|---|---|
