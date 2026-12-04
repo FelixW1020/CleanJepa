@@ -40,6 +40,8 @@ CleanJepa builds both:
 
 ## World model's first exam
 
+📝 Blog post: [The First Exam For World Models](https://happyfox.dev/blog/the-first-exam-for-world-models/)
+
 - **Trains on an RTX 3060.** One consumer GPU, minutes per level instead of days.
 - **Six levels, six problems.** Movement, walls, distractors, contact, randomness, hidden state.
 
