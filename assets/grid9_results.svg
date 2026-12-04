@@ -1,65 +1,90 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Grid9 planning success rate per level">
-<rect width="1200" height="400" rx="18" fill="#0A0A0B"/>
-<rect x=".75" y=".75" width="1198.5" height="398.5" rx="17.5" fill="none" stroke="#26262B" stroke-width="1.5"/>
-<text x="56" y="48" font-size="17" font-weight="650" fill="#EDEDED">Planning success rate</text>
-<text x="56" y="68" font-size="12.5" fill="#8A8A93">% of 50 start/goal tasks per level</text>
-<text x="1053.6" y="52" font-size="13" fill="#8A8A93">random actions</text>
-<line x1="1029.6" x2="1047.6" y1="47.5" y2="47.5" stroke="#9fd8ff" stroke-width="2" stroke-dasharray="4 3"/>
-<text x="977.2" y="52" font-size="13" fill="#EDEDED">LpWM</text>
-<rect x="959.2" y="42" width="11" height="11" rx="2.5" fill="#E8E8E6"/>
-<text x="906.8" y="52" font-size="13" fill="#EDEDED">LeWM</text>
-<rect x="888.8" y="42" width="11" height="11" rx="2.5" fill="#FF5A1F"/>
-<line x1="84" x2="1160" y1="318.0" y2="318.0" stroke="#55555E"/>
-<text x="76" y="322.0" font-size="11" fill="#8A8A93" text-anchor="end">0</text>
-<line x1="84" x2="1160" y1="262.5" y2="262.5" stroke="#1B1B20"/>
-<text x="76" y="266.5" font-size="11" fill="#8A8A93" text-anchor="end">25</text>
-<line x1="84" x2="1160" y1="207.0" y2="207.0" stroke="#1B1B20"/>
-<text x="76" y="211.0" font-size="11" fill="#8A8A93" text-anchor="end">50</text>
-<line x1="84" x2="1160" y1="151.5" y2="151.5" stroke="#1B1B20"/>
-<text x="76" y="155.5" font-size="11" fill="#8A8A93" text-anchor="end">75</text>
-<line x1="84" x2="1160" y1="96.0" y2="96.0" stroke="#1B1B20"/>
-<text x="76" y="100.0" font-size="11" fill="#8A8A93" text-anchor="end">100</text>
-<path d="M131.0,318.0 V269.7 Q131.0,264.7 136.0,264.7 H172.0 Q177.0,264.7 177.0,269.7 V318.0 Z" fill="#FF5A1F"/>
-<text x="154.0" y="256.7" font-size="14" font-weight="700" fill="#FF8A5C" text-anchor="middle">24</text>
-<path d="M185.0,318.0 V278.6 Q185.0,273.6 190.0,273.6 H226.0 Q231.0,273.6 231.0,278.6 V318.0 Z" fill="#E8E8E6"/>
-<text x="208.0" y="265.6" font-size="14" font-weight="500" fill="#E8E8E6" text-anchor="middle">20</text>
-<line x1="121.0" x2="241.0" y1="273.6" y2="273.6" stroke="#9fd8ff" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round"/>
-<text x="116.0" y="277.6" font-size="11" fill="#9fd8ff" text-anchor="end">20</text>
-<text x="181.0" y="346" font-size="13" text-anchor="middle"><tspan font-weight="700" fill="#FF5A1F">L0</tspan><tspan dx="6" font-weight="600" fill="#EDEDED">Empty</tspan></text>
-<path d="M309.0,318.0 V212.0 Q309.0,207.0 314.0,207.0 H350.0 Q355.0,207.0 355.0,212.0 V318.0 Z" fill="#FF5A1F"/>
-<text x="332.0" y="199.0" font-size="14" font-weight="700" fill="#FF8A5C" text-anchor="middle">50</text>
-<path d="M363.0,318.0 V234.2 Q363.0,229.2 368.0,229.2 H404.0 Q409.0,229.2 409.0,234.2 V318.0 Z" fill="#E8E8E6"/>
-<text x="386.0" y="221.2" font-size="14" font-weight="500" fill="#E8E8E6" text-anchor="middle">40</text>
-<line x1="299.0" x2="419.0" y1="282.5" y2="282.5" stroke="#9fd8ff" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round"/>
-<text x="294.0" y="286.5" font-size="11" fill="#9fd8ff" text-anchor="end">16</text>
-<text x="359.0" y="346" font-size="13" text-anchor="middle"><tspan font-weight="700" fill="#FF5A1F">L1</tspan><tspan dx="6" font-weight="600" fill="#EDEDED">Maze</tspan></text>
-<path d="M487.0,318.0 V252.0 Q487.0,247.0 492.0,247.0 H528.0 Q533.0,247.0 533.0,252.0 V318.0 Z" fill="#FF5A1F"/>
-<text x="510.0" y="239.0" font-size="14" font-weight="700" fill="#FF8A5C" text-anchor="middle">32</text>
-<path d="M541.0,318.0 V256.4 Q541.0,251.4 546.0,251.4 H582.0 Q587.0,251.4 587.0,256.4 V318.0 Z" fill="#E8E8E6"/>
-<text x="564.0" y="243.4" font-size="14" font-weight="500" fill="#E8E8E6" text-anchor="middle">30</text>
-<line x1="477.0" x2="597.0" y1="282.5" y2="282.5" stroke="#9fd8ff" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round"/>
-<text x="472.0" y="286.5" font-size="11" fill="#9fd8ff" text-anchor="end">16</text>
-<text x="537.0" y="346" font-size="13" text-anchor="middle"><tspan font-weight="700" fill="#FF5A1F">L2</tspan><tspan dx="6" font-weight="600" fill="#EDEDED">Distractor</tspan></text>
-<path d="M665.0,318.0 V278.6 Q665.0,273.6 670.0,273.6 H706.0 Q711.0,273.6 711.0,278.6 V318.0 Z" fill="#FF5A1F"/>
-<text x="688.0" y="265.6" font-size="14" font-weight="700" fill="#FF8A5C" text-anchor="middle">20</text>
-<path d="M719.0,318.0 V260.8 Q719.0,255.8 724.0,255.8 H760.0 Q765.0,255.8 765.0,260.8 V318.0 Z" fill="#E8E8E6"/>
-<text x="742.0" y="247.8" font-size="14" font-weight="500" fill="#E8E8E6" text-anchor="middle">28</text>
-<line x1="655.0" x2="775.0" y1="300.2" y2="300.2" stroke="#9fd8ff" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round"/>
-<text x="650.0" y="304.2" font-size="11" fill="#9fd8ff" text-anchor="end">8</text>
-<text x="715.0" y="346" font-size="13" text-anchor="middle"><tspan font-weight="700" fill="#FF5A1F">L3</tspan><tspan dx="6" font-weight="600" fill="#EDEDED">Push</tspan></text>
-<path d="M843.0,318.0 V189.8 Q843.0,184.8 848.0,184.8 H884.0 Q889.0,184.8 889.0,189.8 V318.0 Z" fill="#FF5A1F"/>
-<text x="866.0" y="176.8" font-size="14" font-weight="700" fill="#FF8A5C" text-anchor="middle">60</text>
-<path d="M897.0,318.0 V176.5 Q897.0,171.5 902.0,171.5 H938.0 Q943.0,171.5 943.0,176.5 V318.0 Z" fill="#E8E8E6"/>
-<text x="920.0" y="163.5" font-size="14" font-weight="500" fill="#E8E8E6" text-anchor="middle">66</text>
-<line x1="833.0" x2="953.0" y1="304.7" y2="304.7" stroke="#9fd8ff" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round"/>
-<text x="828.0" y="308.7" font-size="11" fill="#9fd8ff" text-anchor="end">6</text>
-<text x="893.0" y="346" font-size="13" text-anchor="middle"><tspan font-weight="700" fill="#FF5A1F">L4</tspan><tspan dx="6" font-weight="600" fill="#EDEDED">Slip</tspan></text>
-<path d="M1021.0,318.0 V220.9 Q1021.0,215.9 1026.0,215.9 H1062.0 Q1067.0,215.9 1067.0,220.9 V318.0 Z" fill="#FF5A1F"/>
-<text x="1044.0" y="207.9" font-size="14" font-weight="700" fill="#FF8A5C" text-anchor="middle">46</text>
-<path d="M1075.0,318.0 V203.1 Q1075.0,198.1 1080.0,198.1 H1116.0 Q1121.0,198.1 1121.0,203.1 V318.0 Z" fill="#E8E8E6"/>
-<text x="1098.0" y="190.1" font-size="14" font-weight="500" fill="#E8E8E6" text-anchor="middle">54</text>
-<line x1="1011.0" x2="1131.0" y1="242.5" y2="242.5" stroke="#9fd8ff" stroke-width="2" stroke-dasharray="4 3" stroke-linecap="round"/>
-<text x="1006.0" y="246.5" font-size="11" fill="#9fd8ff" text-anchor="end">34</text>
-<text x="1071.0" y="346" font-size="13" text-anchor="middle"><tspan font-weight="700" fill="#FF5A1F">L5</tspan><tspan dx="6" font-weight="600" fill="#EDEDED">Wind</tspan></text>
-<text x="600.0" y="378" font-size="11.5" fill="#8A8A93" text-anchor="middle">1 seed · eval_grid9.py, CEM MPC (300 samples × 30 iterations) · eval commit 3935eda</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="806" height="634" viewBox="0 0 806 634" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Grid9 planning success rate per level">
+<rect width="806" height="634" rx="18" fill="#0A0A0B"/>
+<rect x=".75" y=".75" width="804.5" height="632.5" rx="17.5" fill="none" stroke="#26262B" stroke-width="1.5"/>
+<text x="26" y="54" font-size="21"><tspan font-weight="700" fill="#FF5A1F">L0</tspan><tspan dx="8" font-weight="650" fill="#EDEDED">Empty</tspan></text>
+<rect x="26" y="68" width="234" height="234" rx="6" fill="#131316" stroke="#1E1E23" stroke-width="2"/>
+<line x1="38" x2="248" y1="243.0" y2="243.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="38" x2="248" y1="200.0" y2="200.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="38" x2="248" y1="157.0" y2="157.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="38" x2="248" y1="114.0" y2="114.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="38" x2="248" y1="286" y2="286" stroke="#34343C"/>
+<path d="M50.0,286.0 V250.7 Q50.0,244.7 56.0,244.7 H96.7 Q102.7,244.7 102.7,250.7 V286.0 Z" fill="#FF5A1F"/>
+<text x="76.3" y="235.7" font-size="20" font-weight="700" fill="#FF8A5C" text-anchor="middle">24</text>
+<path d="M116.7,286.0 V257.6 Q116.7,251.6 122.7,251.6 H163.3 Q169.3,251.6 169.3,257.6 V286.0 Z" fill="#FFC15E"/>
+<text x="143.0" y="242.6" font-size="20" font-weight="700" fill="#FFD08A" text-anchor="middle">20</text>
+<path d="M183.3,286.0 V257.6 Q183.3,251.6 189.3,251.6 H230.0 Q236.0,251.6 236.0,257.6 V286.0 Z" fill="#3A3D47"/>
+<text x="209.7" y="242.6" font-size="20" font-weight="700" fill="#8A8A93" text-anchor="middle">20</text>
+<text x="286" y="54" font-size="21"><tspan font-weight="700" fill="#FF5A1F">L1</tspan><tspan dx="8" font-weight="650" fill="#EDEDED">Maze</tspan></text>
+<rect x="286" y="68" width="234" height="234" rx="6" fill="#131316" stroke="#1E1E23" stroke-width="2"/>
+<line x1="298" x2="508" y1="243.0" y2="243.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="298" x2="508" y1="200.0" y2="200.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="298" x2="508" y1="157.0" y2="157.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="298" x2="508" y1="114.0" y2="114.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="298" x2="508" y1="286" y2="286" stroke="#34343C"/>
+<path d="M310.0,286.0 V206.0 Q310.0,200.0 316.0,200.0 H356.7 Q362.7,200.0 362.7,206.0 V286.0 Z" fill="#FF5A1F"/>
+<text x="336.3" y="191.0" font-size="20" font-weight="700" fill="#FF8A5C" text-anchor="middle">50</text>
+<path d="M376.7,286.0 V223.2 Q376.7,217.2 382.7,217.2 H423.3 Q429.3,217.2 429.3,223.2 V286.0 Z" fill="#FFC15E"/>
+<text x="403.0" y="208.2" font-size="20" font-weight="700" fill="#FFD08A" text-anchor="middle">40</text>
+<path d="M443.3,286.0 V264.5 Q443.3,258.5 449.3,258.5 H490.0 Q496.0,258.5 496.0,264.5 V286.0 Z" fill="#3A3D47"/>
+<text x="469.7" y="249.5" font-size="20" font-weight="700" fill="#8A8A93" text-anchor="middle">16</text>
+<text x="546" y="54" font-size="21"><tspan font-weight="700" fill="#FF5A1F">L2</tspan><tspan dx="8" font-weight="650" fill="#EDEDED">Distractor</tspan></text>
+<rect x="546" y="68" width="234" height="234" rx="6" fill="#131316" stroke="#1E1E23" stroke-width="2"/>
+<line x1="558" x2="768" y1="243.0" y2="243.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="558" x2="768" y1="200.0" y2="200.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="558" x2="768" y1="157.0" y2="157.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="558" x2="768" y1="114.0" y2="114.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="558" x2="768" y1="286" y2="286" stroke="#34343C"/>
+<path d="M570.0,286.0 V237.0 Q570.0,231.0 576.0,231.0 H616.7 Q622.7,231.0 622.7,237.0 V286.0 Z" fill="#FF5A1F"/>
+<text x="596.3" y="222.0" font-size="20" font-weight="700" fill="#FF8A5C" text-anchor="middle">32</text>
+<path d="M636.7,286.0 V240.4 Q636.7,234.4 642.7,234.4 H683.3 Q689.3,234.4 689.3,240.4 V286.0 Z" fill="#FFC15E"/>
+<text x="663.0" y="225.4" font-size="20" font-weight="700" fill="#FFD08A" text-anchor="middle">30</text>
+<path d="M703.3,286.0 V264.5 Q703.3,258.5 709.3,258.5 H750.0 Q756.0,258.5 756.0,264.5 V286.0 Z" fill="#3A3D47"/>
+<text x="729.7" y="249.5" font-size="20" font-weight="700" fill="#8A8A93" text-anchor="middle">16</text>
+<text x="26" y="352" font-size="21"><tspan font-weight="700" fill="#FF5A1F">L3</tspan><tspan dx="8" font-weight="650" fill="#EDEDED">Push</tspan></text>
+<rect x="26" y="366" width="234" height="234" rx="6" fill="#131316" stroke="#1E1E23" stroke-width="2"/>
+<line x1="38" x2="248" y1="541.0" y2="541.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="38" x2="248" y1="498.0" y2="498.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="38" x2="248" y1="455.0" y2="455.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="38" x2="248" y1="412.0" y2="412.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="38" x2="248" y1="584" y2="584" stroke="#34343C"/>
+<path d="M50.0,584.0 V555.6 Q50.0,549.6 56.0,549.6 H96.7 Q102.7,549.6 102.7,555.6 V584.0 Z" fill="#FF5A1F"/>
+<text x="76.3" y="540.6" font-size="20" font-weight="700" fill="#FF8A5C" text-anchor="middle">20</text>
+<path d="M116.7,584.0 V541.8 Q116.7,535.8 122.7,535.8 H163.3 Q169.3,535.8 169.3,541.8 V584.0 Z" fill="#FFC15E"/>
+<text x="143.0" y="526.8" font-size="20" font-weight="700" fill="#FFD08A" text-anchor="middle">28</text>
+<path d="M183.3,584.0 V576.2 Q183.3,570.2 189.3,570.2 H230.0 Q236.0,570.2 236.0,576.2 V584.0 Z" fill="#3A3D47"/>
+<text x="209.7" y="561.2" font-size="20" font-weight="700" fill="#8A8A93" text-anchor="middle">8</text>
+<text x="286" y="352" font-size="21"><tspan font-weight="700" fill="#FF5A1F">L4</tspan><tspan dx="8" font-weight="650" fill="#EDEDED">Stochastic</tspan></text>
+<rect x="286" y="366" width="234" height="234" rx="6" fill="#131316" stroke="#1E1E23" stroke-width="2"/>
+<line x1="298" x2="508" y1="541.0" y2="541.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="298" x2="508" y1="498.0" y2="498.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="298" x2="508" y1="455.0" y2="455.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="298" x2="508" y1="412.0" y2="412.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="298" x2="508" y1="584" y2="584" stroke="#34343C"/>
+<path d="M310.0,584.0 V486.8 Q310.0,480.8 316.0,480.8 H356.7 Q362.7,480.8 362.7,486.8 V584.0 Z" fill="#FF5A1F"/>
+<text x="336.3" y="471.8" font-size="20" font-weight="700" fill="#FF8A5C" text-anchor="middle">60</text>
+<path d="M376.7,584.0 V476.5 Q376.7,470.5 382.7,470.5 H423.3 Q429.3,470.5 429.3,476.5 V584.0 Z" fill="#FFC15E"/>
+<text x="403.0" y="461.5" font-size="20" font-weight="700" fill="#FFD08A" text-anchor="middle">66</text>
+<path d="M443.3,584.0 V579.7 Q443.3,573.7 449.3,573.7 H490.0 Q496.0,573.7 496.0,579.7 V584.0 Z" fill="#3A3D47"/>
+<text x="469.7" y="564.7" font-size="20" font-weight="700" fill="#8A8A93" text-anchor="middle">6</text>
+<text x="546" y="352" font-size="21"><tspan font-weight="700" fill="#FF5A1F">L5</tspan><tspan dx="8" font-weight="650" fill="#EDEDED">Wind</tspan></text>
+<rect x="546" y="366" width="234" height="234" rx="6" fill="#131316" stroke="#1E1E23" stroke-width="2"/>
+<line x1="558" x2="768" y1="541.0" y2="541.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="558" x2="768" y1="498.0" y2="498.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="558" x2="768" y1="455.0" y2="455.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="558" x2="768" y1="412.0" y2="412.0" stroke="#202027" stroke-dasharray="2 4"/>
+<line x1="558" x2="768" y1="584" y2="584" stroke="#34343C"/>
+<path d="M570.0,584.0 V510.9 Q570.0,504.9 576.0,504.9 H616.7 Q622.7,504.9 622.7,510.9 V584.0 Z" fill="#FF5A1F"/>
+<text x="596.3" y="495.9" font-size="20" font-weight="700" fill="#FF8A5C" text-anchor="middle">46</text>
+<path d="M636.7,584.0 V497.1 Q636.7,491.1 642.7,491.1 H683.3 Q689.3,491.1 689.3,497.1 V584.0 Z" fill="#FFC15E"/>
+<text x="663.0" y="482.1" font-size="20" font-weight="700" fill="#FFD08A" text-anchor="middle">54</text>
+<path d="M703.3,584.0 V531.5 Q703.3,525.5 709.3,525.5 H750.0 Q756.0,525.5 756.0,531.5 V584.0 Z" fill="#3A3D47"/>
+<text x="729.7" y="516.5" font-size="20" font-weight="700" fill="#8A8A93" text-anchor="middle">34</text>
+<rect x="26" y="9" width="13" height="13" rx="3" fill="#FF5A1F"/>
+<text x="46" y="21" font-size="15" fill="#EDEDED">LeWM</text>
+<rect x="108" y="9" width="13" height="13" rx="3" fill="#FFC15E"/>
+<text x="128" y="21" font-size="15" fill="#EDEDED">LpWM</text>
+<rect x="190" y="9" width="13" height="13" rx="3" fill="#3A3D47"/>
+<text x="210" y="21" font-size="15" fill="#EDEDED">Random</text>
+<text x="780" y="21" font-size="15" fill="#8A8A93" text-anchor="end">planning success rate (%)</text>
+<text x="780" y="622" font-size="14" fill="#8A8A93" text-anchor="end">50 tasks per level · 1 seed · CEM 300×30 · eval commit 3935eda</text>
 </svg>

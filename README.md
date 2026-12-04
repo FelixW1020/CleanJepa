@@ -47,11 +47,8 @@ CleanJepa builds both:
 - **Ready to use.** 1000 episodes per level on the Hugging Face Hub, fetched by `--data`.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_exam.svg" width="75%" alt="Animation: in each of the six Grid9 levels a world model imagines candidate rollouts, picks a plan, and acts in the real world until it reaches the goal" />
-</p>
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_results.svg" width="100%" alt="Grid9 planning success rate per level: LeWM, LpWM, and random actions" />
+  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_exam.svg" width="49%" alt="Animation: in each of the six Grid9 levels a world model imagines candidate rollouts, picks a plan, and acts in the real world until it reaches the goal" />
+  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_results.svg" width="49%" alt="Grid9 planning success rate per level: LeWM, LpWM, and random actions" />
 </p>
 
 | Level | Dataset | World | What it tests |
