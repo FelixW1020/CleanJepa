@@ -40,17 +40,15 @@ CleanJepa builds both:
 
 ## World model's first exam
 
+- **Trains on an RTX 3060.** One consumer GPU, minutes per level instead of days.
+- **Six levels, six problems.** Movement, walls, distractors, contact, randomness, hidden state.
+- **One change per level.** Each level adds a single difficulty, so a failure points to one cause.
+- **Scored in the real world.** Exact dynamics: every model plans and acts in the true environment.
+- **Ready to use.** 1000 episodes per level on the Hugging Face Hub, fetched by `--data`.
+
 <p align="center">
-  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_exam.svg" width="100%" alt="Animation: in each of the six Grid9 levels a world model imagines candidate rollouts, picks a plan, and acts in the real world until it reaches the goal" />
+  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_exam.svg" width="75%" alt="Animation: in each of the six Grid9 levels a world model imagines candidate rollouts, picks a plan, and acts in the real world until it reaches the goal" />
 </p>
-
-On existing datasets a low score can come from the data, the environment, or the model, and the
-number does not say which. **Grid9** separates them: six 9x9 grid worlds, each adding one problem a
-world model has to solve (walls, distractors, contact, randomness, hidden state). The dynamics are
-exact and every model is scored by planning in the real world, so a failure points to one cause.
-
-Each level trains on a single consumer GPU such as an RTX 3060, so you can check an idea in minutes
-instead of days.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_results.svg" width="100%" alt="Grid9 planning success rate per level: LeWM, LpWM, and random actions" />
