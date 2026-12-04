@@ -123,12 +123,11 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
 - Method details, differences from the official code, and usage belong in module and recipe
   docstrings, where they stay next to the code they describe.
 - Keep the README short: what the project is, how to install and run it, the methods table, the
-  planning results, and a library example. Planning results are the only place for numbers, in two
-  forms, each linking to the raw results it summarizes (see "Results and data"):
-  - the toy world results table: one column per method, success rate as mean ± 95% CI over seeds;
-  - the Grid9 figure `assets/grid9_results.svg` ("World model's first exam"): one panel per level,
-    one bar per method plus random actions. It is drawn from the result files by the plotting script
-    archived with those raw results, never edited by hand, and states its seeds and commit.
+  planning results, and a library example. Planning results are the only place for numbers: the
+  Grid9 figure `assets/grid9_results.svg` ("World model's first exam"), one panel per level, one bar
+  per method plus random actions, linking to the raw results it summarizes (see "Results and data").
+  It is drawn from the result files by the plotting script archived with those raw results, never
+  edited by hand, and states its seeds and commit.
 
 ## Comments and docstrings
 

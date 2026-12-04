@@ -74,8 +74,7 @@ exact commands: [CleanJepa/results](https://huggingface.co/datasets/CleanJepa/re
 
 ## Quick start
 
-Train LeWM on Grid9 L1 (the maze), then plan with it. `--data` downloads the dataset from the
-Hugging Face Hub on first use and reads it from the local cache afterwards.
+Train LeWM on Grid9 L1 (the maze), then plan with it:
 
 ```bash
 git clone https://github.com/HappyFox001/CleanJepa.git && cd CleanJepa
@@ -84,53 +83,6 @@ pip install -e ".[wm]"
 python recipes/train_wm.py --preset lewm --data CleanJepa/grid9-l1-maze/grid_l1.h5 --frameskip 1 \
     --amp bf16 --save-dir runs/grid9_l1
 python recipes/eval_grid9.py --ckpt runs/grid9_l1/epoch_10.pt --level l1
-```
-
-`eval_grid9.py` plans towards goal frames in the exact Grid9 world and reports the success rate
-next to random actions on the same tasks. `--data` also takes a local HDF5 file or any
-`<owner>/<repo>/<file>` of a Hugging Face dataset. `--device auto` (the default) uses CUDA, then
-Apple-silicon MPS, then the CPU.
-
-### Toy square world
-
-A smaller start: the toy square world (26 MB), with the small model sizes of `--preset toy`.
-
-```bash
-python recipes/train_wm.py --preset toy,lewm --data CleanJepa/toy-square/toy.h5 --epochs 2
-```
-
-Or skip training: download a pretrained toy world model and watch it plan.
-
-```bash
-hf download CleanJepa/toy-square-wm lpwm/seed0.pt --local-dir models
-python recipes/eval_toy.py --ckpt models/lpwm/seed0.pt --num-eval 10
-```
-
-Compare methods on the toy world in one command: train each `--preset`, plan with CEM, and print a
-table across seeds:
-
-```bash
-python recipes/toy_benchmark.py --out runs/toy_bench --methods lewm,lpwm,vicreg --seeds 0,1,2
-```
-
-### Toy world results
-
-| Success rate | LpWM | DINO-WM | LeWM | VICReg | Random actions |
-|---|---|---|---|---|---|
-| Toy square world | 0.93 ± 0.06 | 0.92 ± 0.08 | 0.78 ± 0.17 | 0.76 ± 0.04 | 0.22 ± 0.15 |
-
-Mean ± 95% CI over 3 seeds. Toy square world: `toy_benchmark.py` (30 epochs per method, CEM on 100 random
-start/goal tasks reachable within 3 actions). Raw results, training logs, and the exact
-command: [CleanJepa/results](https://huggingface.co/datasets/CleanJepa/results/tree/main/toy-square/2026-12-03).
-
-### Your own data
-
-Train on any HDF5 file in the LeWM layout, local or on the Hub. For example PushT from
-[`quentinll/lewm-pusht`](https://huggingface.co/datasets/quentinll/lewm-pusht), which is stored
-zstd-compressed (`pusht_expert_train.h5.zst`; decompress it with `zstd -d` first):
-
-```bash
-python recipes/train_wm.py --data pusht_expert_train.h5 --amp bf16 --save-dir runs/pusht
 ```
 
 ## Methods
