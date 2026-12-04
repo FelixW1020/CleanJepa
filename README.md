@@ -40,14 +40,13 @@ CleanJepa builds both:
 
 ## World model's first exam
 
-Training a world model takes a long time, and on existing datasets it is hard to judge fairly how
-good one is: a low score can come from the data, the environment, or the model, and the number does
-not say which. So we made **Grid9**, a first exam for world models: six 9x9 grid worlds, each adding
-one difficulty to the same small world. The dynamics are known exactly and every model is scored by
-planning in the real environment, so a failure points to one cause. Each level has 1000 episodes of
-60 frames on the Hugging Face Hub.
+On existing datasets a low score can come from the data, the environment, or the model, and the
+number does not say which. **Grid9** separates them: six 9x9 grid worlds, each adding one problem a
+world model has to solve (walls, distractors, contact, randomness, hidden state). The dynamics are
+exact and every model is scored by planning in the real world, so a failure points to one cause.
 
-You can train your own world model on one GPU in just a few minutes.
+Each level trains on a single consumer GPU such as an RTX 3060, so you can check an idea in minutes
+instead of days.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_results.svg" width="100%" alt="Grid9 planning success rate per level: LeWM, LpWM, and random actions" />
