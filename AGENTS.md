@@ -208,6 +208,9 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
 - **Contributor PRs**: a first-time contributor's CI waits for approval. Read the whole diff,
   especially changes under `.github/`, before approving the run. Merge after CI passes and the
   review is done, then thank the contributor on the PR.
+  - PRs do not need an issue first. Before merging, check whether the PR resolves an open issue: if
+    it does, the description says `Closes #N` and the issue's "Done when" is met; if it fully
+    resolves one without saying so, add `Closes #N`.
 - **Releases**: the agent carries out the whole release once the maintainer asks for one. The
   maintainer's request is the go-ahead for every step below, including approving the `pypi`
   environment. A release is finished only when both PyPI and the GitHub Release are published.
