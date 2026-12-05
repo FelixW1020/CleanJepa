@@ -14,8 +14,6 @@ Follows the official V-JEPA setup (facebookresearch/jepa, configs/pretrain/vitl1
 Differences from the official code:
   - A much smaller default model and clip.
   - Learned position embeddings (official: fixed 3D sin-cos) and LayerNorm eps 1e-5 (official 1e-6).
-  - One predictor mask token shared by both mask groups, truncated-normal initialized (official:
-    one zero-initialized token per group).
   - Masks of different sizes within a batch are trimmed to the smallest by a random subset
     (official: the first k indices).
 
@@ -50,9 +48,10 @@ from cleanjepa.models import MaskedPredictor
 from cleanjepa.training import resume_mismatches, seed_epoch
 
 RESUME_FREE_ARGS = {"resume", "save_dir", "compile", "num_workers"}
-# Saved with the resolved args, so resuming a checkpoint trained with other mask sampling or
-# schedules (older checkpoints lack the key) is refused instead of switching them mid-run.
-PROTOCOL = "official-v1"
+# Saved with the resolved args, so resuming a checkpoint trained with other mask sampling,
+# schedules or mask tokens (older checkpoints lack the key) is refused instead of switching them
+# mid-run. official-v2: one zero-initialized mask token per mask group (official-v1: one shared).
+PROTOCOL = "official-v2"
 MASK_GROUPS = ((8, 0.15), (2, 0.7))  # (number of blocks, spatial scale of each block)
 IPE_SCALE = 1.25  # Official ipe_scale: schedules are laid out for 1.25x the actual training steps.
 
@@ -143,7 +142,7 @@ def main() -> None:
     p.add_argument("--resume", type=str, default=None)
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
-    args.protocol = PROTOCOL  # Not a flag: it names the mask sampling and schedules of this code.
+    args.protocol = PROTOCOL  # Not a flag: it names the mask sampling, schedules and mask tokens of this code.
 
     torch.manual_seed(args.seed)
     enable_fast_math()
@@ -163,7 +162,8 @@ def main() -> None:
     encoder = VideoViTEncoder(args.num_frames, args.img_size, args.patch_size, args.tubelet_size,
                               embed_dim=args.embed_dim, depth=args.depth, heads=args.heads).to(device)  # fmt: skip
     ema = EMAEncoder(encoder).to(device)
-    predictor = MaskedPredictor(encoder.num_tokens, args.embed_dim, args.embed_dim, args.pred_depth, args.heads).to(device)
+    predictor = MaskedPredictor(encoder.num_tokens, args.embed_dim, args.embed_dim, args.pred_depth, args.heads,
+                                num_mask_tokens=len(MASK_GROUPS), zero_init_mask_tokens=True).to(device)  # fmt: skip
     params = [p for m in (encoder, predictor) for p in m.parameters()]
     groups = [
         {"params": [p for p in params if p.ndim > 1], "decay": True},
@@ -180,7 +180,7 @@ def main() -> None:
         changed = resume_mismatches(ckpt["args"], vars(args), free=RESUME_FREE_ARGS)
         if any(k == "protocol" for k, _, _ in changed):
             raise SystemExit(f"--resume checkpoint protocol mismatch ({ckpt['args'].get('protocol', 'none recorded')} vs "
-                             f"{PROTOCOL}): it was trained with other mask sampling or schedules; start a new run.")
+                             f"{PROTOCOL}): it was trained with other mask sampling, schedules or mask tokens; start a new run.")
         if changed:
             raise SystemExit(f"--resume mismatch in {sorted(k for k, _, _ in changed)}: start a new run to change these.")
         encoder.load_state_dict(ckpt["encoder"])
@@ -209,12 +209,12 @@ def main() -> None:
                 h = ema(vid)
                 h = F.layer_norm(h.float(), (h.size(-1),))
             losses = []
-            for num_blocks, scale in MASK_GROUPS:
+            for mask_group, (num_blocks, scale) in enumerate(MASK_GROUPS):
                 ctx_idx, tgt_idx = (m.to(device) for m in sample_group_masks(
                     vid.size(0), encoder.t_grid, encoder.h_grid, encoder.w_grid, num_blocks, scale, mask_gen))  # fmt: skip
                 tgt = torch.gather(h, 1, tgt_idx.unsqueeze(-1).expand(-1, -1, h.size(-1)))
                 with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                    pred = pred_run(enc_run(vid, mask_indices=ctx_idx), ctx_idx, tgt_idx)
+                    pred = pred_run(enc_run(vid, mask_indices=ctx_idx), ctx_idx, tgt_idx, mask_group=mask_group)
                 losses.append(F.l1_loss(pred.float(), tgt))  # loss_exp = 1 in the official config.
             loss = torch.stack(losses).mean()
 
