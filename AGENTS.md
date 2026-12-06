@@ -129,7 +129,8 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
   Grid9 figure `assets/grid9_results.svg` ("World model's first exam"), one panel per level, one bar
   per method plus random actions. The README does not link the raw results. The figure is drawn
   from the result files by the plotting script archived with those raw results in `CleanJepa/results`
-  (see "Results and data"), never edited by hand, and states its seeds and commit.
+  (see "Results and data") and never edited by hand. The figure carries no footnote: its seeds,
+  evaluation protocol, and commits are stated in the README of that archive.
 
 ## Comments and docstrings
 
