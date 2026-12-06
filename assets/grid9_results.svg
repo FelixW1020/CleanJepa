@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1304" height="634" viewBox="0 0 1304 634" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Grid9 planning success rate per level">
-<rect width="1304" height="634" rx="18" fill="#0A0A0B"/>
-<rect x=".75" y=".75" width="1302.5" height="632.5" rx="17.5" fill="none" stroke="#26262B" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1304" height="618" viewBox="0 0 1304 618" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Grid9 planning success rate per level">
+<rect width="1304" height="618" rx="18" fill="#0A0A0B"/>
+<rect x=".75" y=".75" width="1302.5" height="616.5" rx="17.5" fill="none" stroke="#26262B" stroke-width="1.5"/>
 <text x="26" y="54" font-size="21"><tspan font-weight="700" fill="#FF5A1F">L0</tspan><tspan dx="8" font-weight="650" fill="#EDEDED">Empty</tspan></text>
 <rect x="26" y="68" width="400" height="234" rx="6" fill="#131316" stroke="#1E1E23" stroke-width="2"/>
 <line x1="38" x2="414" y1="241.5" y2="241.5" stroke="#202027" stroke-dasharray="2 4"/>
@@ -170,5 +170,4 @@
 <rect x="859.7" y="9" width="13" height="13" rx="3" fill="#3A3D47"/>
 <text x="879.7" y="21" font-size="15" fill="#EDEDED">Random</text>
 <text x="1278" y="21" font-size="15" fill="#8A8A93" text-anchor="end">planning success rate (%)</text>
-<text x="1278" y="622" font-size="14" fill="#8A8A93" text-anchor="end">50 tasks per level · 1 seed · CEM 200×5 (INTACT direct: no search) · eval commits 911f379 (LeWM, LpWM, DINO-WM) · 1cefbba (VICReg WM, Token WM, SADL, INTACT (CEM), INTACT (direct))</text>
 </svg>

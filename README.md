@@ -46,7 +46,7 @@ CleanJepa builds both:
 - **Six levels, six problems.** Movement, walls, distractors, contact, randomness, hidden state.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_results.svg?v=4" width="100%" alt="Grid9 planning success rate per level: LeWM, LpWM, DINO-WM, VICReg WM, Token WM, SADL, INTACT with CEM and with its direct planner, and random actions" />
+  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_results.svg?v=5" width="100%" alt="Grid9 planning success rate per level: LeWM, LpWM, DINO-WM, VICReg WM, Token WM, SADL, INTACT with CEM and with its direct planner, and random actions" />
 </p>
 
 <p align="center">
