@@ -46,7 +46,7 @@ CleanJepa builds both:
 - **Six levels, six problems.** Movement, walls, distractors, contact, randomness, hidden state.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_exam.svg?v=2" width="100%" alt="Animation: in each of the six Grid9 levels a world model imagines candidate rollouts, picks a plan, and acts in the real world until it reaches the goal" />
+  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/grid9_exam.svg?v=3" width="100%" alt="Animation: in three Grid9 levels (L0 empty, L3 push, L5 wind) a world model imagines candidate rollouts, picks a plan, and acts in the real world until it reaches the goal" />
 </p>
 
 <p align="center">
