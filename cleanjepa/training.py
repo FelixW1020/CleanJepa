@@ -81,6 +81,32 @@ def prepare_save_dir(save_dir: Path, resume: str | None, global_step: int) -> No
         raise SystemExit(f"--save-dir {save_dir} already contains another run. Use a new directory.")
 
 
+def prune_epoch_checkpoints(save_dir: Path, keep_last: int) -> list[Path]:
+    """Delete older `epoch_*.pt` checkpoints, keeping the newest `keep_last`.
+
+    Only files named `epoch_<number>.pt` are considered, sorted by their number (not
+    lexicographically, so 9 comes before 10). `keep_last <= 0` keeps every epoch, the current
+    behavior. Returns the removed paths.
+    """
+    if keep_last <= 0:
+        return []
+
+    def number(path: Path) -> int | None:
+        try:
+            return int(path.stem.split("_", 1)[1])
+        except (IndexError, ValueError):
+            return None
+
+    # Drop unnumbered names (e.g. epoch_best.pt) before sorting: None does not compare with int.
+    numbered = [(n, path) for path in save_dir.glob("epoch_*.pt") if (n := number(path)) is not None]
+    checkpoints = [path for _, path in sorted(numbered, key=lambda item: item[0])]
+    removed = []
+    for path in checkpoints[:-keep_last]:
+        path.unlink(missing_ok=True)
+        removed.append(path)
+    return removed
+
+
 def append_jsonl(path: Path, record: Mapping[str, object]) -> None:
     """Append one JSON record as a line to `path`, creating its directory if needed."""
     path.parent.mkdir(parents=True, exist_ok=True)

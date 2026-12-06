@@ -9,7 +9,8 @@ Supports composing any combination of:
   - Disentangling  : optional DSReg rotation head trained alongside the encoder (--dsreg);
                      SplitJEPA's invariant and variant heads on matched pairs (--splitjepa)
   - Policy head    : optional INTACT intent-to-action actor (--intact), planned with eval_plan.py --planner direct
-  - Experiment infra: AMP (--amp bf16|fp16), --compile, collapse diagnostics, JSONL / W&B logging, --resume
+  - Experiment infra: AMP (--amp bf16|fp16), --compile, collapse diagnostics, JSONL / W&B logging, --resume,
+                     --keep-last N (prune older epoch checkpoints)
   - Multi-GPU: launch with torchrun; --batch-size is the global batch, split evenly across ranks
 
 Multi-GPU example (4 GPUs, global batch 128):
@@ -153,6 +154,7 @@ from cleanjepa.models import intent_action_loss
 from cleanjepa.training import (
     append_jsonl,
     prepare_save_dir,
+    prune_epoch_checkpoints,
     resolve_amp,
     resume_mismatches,
     seed_epoch,
@@ -163,7 +165,7 @@ from cleanjepa.training import (
 # may move; its action statistics and number of steps per epoch are compared instead.
 RESUME_FREE_ARGS = {
     "data", "num_workers", "compile", "save_dir", "resume", "log_every", "wandb", "wandb_project", "run_name",
-    "deterministic", "val_batches", "preset",
+    "deterministic", "val_batches", "preset", "keep_last",
 }  # fmt: skip
 # Values that checkpoints saved before these flags existed were trained with.
 LEGACY_ARGS = {
@@ -290,6 +292,12 @@ def parse_args() -> argparse.Namespace:
     # Checkpointing & logging
     p.add_argument("--save-dir", type=str, default=None, help="Directory for checkpoints and metrics.jsonl.")
     p.add_argument("--resume", type=str, default=None, help="Checkpoint path to resume training from.")
+    p.add_argument(
+        "--keep-last",
+        type=int,
+        default=0,
+        help="Keep only the newest N epoch_*.pt checkpoints (0 keeps every epoch).",
+    )
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--wandb", action="store_true", help="Log metrics to Weights & Biases (requires `wandb`).")
     p.add_argument("--wandb-project", type=str, default="cleanjepa")
@@ -520,6 +528,8 @@ def check_resume(
 
 def main() -> None:
     args = parse_args()
+    if args.keep_last < 0:
+        raise SystemExit("--keep-last must be >= 0")
     torch.manual_seed(args.seed)
     if args.deterministic:
         enable_determinism()
@@ -890,6 +900,7 @@ def main() -> None:
                 out / f"epoch_{epoch:02d}.pt", model, vars(args), action_stats, optimizer=optimizer, epoch=epoch,
                 global_step=global_step, provenance=provenance, data_fingerprint=data_fingerprint, extra=extra,
             )  # fmt: skip
+            prune_epoch_checkpoints(out, args.keep_last)
         if world_size > 1:
             dist.barrier()  # Other ranks wait for validation and the checkpoint before continuing.
 
