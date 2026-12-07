@@ -20,6 +20,7 @@ def build_planner(
     max_batch: int | None = None,
     intent_mode: str = "goal_displacement",
     noise_std: float = 1.0,
+    amp: str = "none",
 ) -> CEMSolver | MPPISolver | GradientPlanner | DirectPlanner:
     """Build a planner by name (`cem` | `mppi` | `grad` | `direct`) with the evaluation recipes' settings.
 
@@ -32,15 +33,19 @@ def build_planner(
         max_batch: Candidate rollouts evaluated at once by CEM and MPPI (None: all at once).
         intent_mode: `direct` only: the INTACT goal intent mode the actor was trained with.
         noise_std: `mppi` only: fixed sampling standard deviation for the action perturbations.
+        amp: `cem`, `mppi`, and `grad` only: `none` (default) or `bf16` autocast for the model
+            forward, with costs and planner updates in FP32.
     """
     if name == "cem":
         return CEMSolver(model, horizon=horizon, num_samples=num_samples, topk=max(1, num_samples // 10), n_steps=n_steps,
-                         max_batch=max_batch)
+                         max_batch=max_batch, amp=amp)  # fmt: skip
     if name == "mppi":
         return MPPISolver(model, horizon=horizon, num_samples=num_samples, n_steps=n_steps, max_batch=max_batch,
-                          noise_std=noise_std)
+                          noise_std=noise_std, amp=amp)  # fmt: skip
     if name == "grad":
-        return GradientPlanner(model, horizon=horizon, n_steps=n_steps)
+        return GradientPlanner(model, horizon=horizon, n_steps=n_steps, amp=amp)
     if name == "direct":
+        if amp != "none":
+            raise ValueError("amp does not apply to the direct planner, which does not roll out candidates")
         return DirectPlanner(model, horizon=horizon, intent_mode=intent_mode)
     raise ValueError(f"Unknown planner={name!r}")
