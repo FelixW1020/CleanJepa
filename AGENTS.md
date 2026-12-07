@@ -6,17 +6,21 @@ Instructions for coding agents working on this repository. Goals and the roadmap
 
 ## Project overview
 
-CleanJepa is a small PyTorch library of JEPA building blocks plus single-file training recipes.
+CleanJepa is a PyTorch research framework for **general representation JEPA** (image, video, and
+multimodal) and **action-conditioned latent world models**, pairing composable library building
+blocks with readable, explicit training and evaluation recipes.
+
+Current layout (evolved progressively per [ROADMAP.md](ROADMAP.md)):
 
 ```text
-cleanjepa/            # Library: depends only on torch
+cleanjepa/            # Library: minimal torch core, optional extras imported lazily
   models/             # Encoders (ViT, VideoViT, frozen DINOv2), predictors, JEPAWorldModel, LeWAM
   regularizers/       # SIGReg, RDMReg, VICReg, SADL, DSReg rotation head, EMA target encoder
   planners/           # CEM, MPPI, gradient planner, LeWAM planner, MPC policy, build_planner
-  data/               # HDF5 trajectory dataset, matched pairs, episode splits, --data resolution (local or Hub)
+  data/               # Datasets, matched pairs, episode splits, --data resolution (local or Hub)
   worlds/             # Planning worlds behind one interface (toy square, Grid9, swm adapter)
   accel.py            # Fast math, determinism, compile, fused AdamW, GPU pixel normalization
-  checkpoint.py       # cleanjepa.wm/v1 checkpoints: build_world_model, load_world_model
+  checkpoint.py       # Checkpoints and safetensors export: build_world_model, load_world_model
   disentangle.py      # Post-hoc rotations of a frozen representation (DSReg, SplitJEPA), recovery scores
   distributed.py      # DDP setup and the differentiable all-gather
   evaluation.py       # Collapse diagnostics, rollout error
@@ -24,7 +28,7 @@ cleanjepa/            # Library: depends only on torch
   results.py          # cleanjepa.result/v1 result files
   training.py         # Plain training helpers: resume checks, run dirs, epoch seeds, LR schedule
   utils.py            # eval_mode
-recipes/              # One script per task, each with an explicit training loop; recipes import
+recipes/              # Explicit training, probing, planning, and benchmarking scripts; recipes import
                       # only public library names, never another recipe
 tests/                # One test file per area; shared fixtures in tests/helpers.py
 ```
@@ -54,45 +58,57 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
 ## Architecture rules
 
 - **Library (`cleanjepa/`)**:
-  - Depends only on `torch`. Optional dependencies are imported inside the function that needs them.
+  - Keep core model and objective modules depending only on `torch`. Optional dependencies (modality
+    data loaders, config CLI tools, `safetensors`, Triton kernels, logging) belong in
+    `pyproject.toml` extras and must be imported lazily inside the module or function that needs them.
+  - Prefer orthogonal, registry-driven primitives (`encoders`, `masking`, `predictors`,
+    `regularizers`/`objectives`, `planners`) over per-paper `if/elif` branching.
   - Modules are flat and self-contained (no deep inheritance) and never import from `recipes/`.
   - `worlds/` holds runtime environments (reset, step, render) for closed-loop evaluation, each wrapped
     as a `PlanningWorld` that `recipes/eval_plan.py` evaluates with one loop; `data/`
     only loads datasets. Neither generates datasets.
   - Public classes and functions document tensor shapes and keep stable signatures, so they can be
     reused on their own.
-- **Recipes (`recipes/`)**:
+- **Recipes (`recipes/`) and configs (`configs/`)**:
   - Every recipe keeps an explicit PyTorch loop (`loss.backward()`, `optimizer.step()`). Shared
-    helpers are plain functions; never add a trainer class that hides the loop.
-  - Command-line flags are the configuration. Resolve defaults before training and save the resolved
-    values in the checkpoint.
-- **Training recipes follow `recipes/train_wm.py`**:
+    helpers are plain functions; never add a black-box Trainer class that hides the loop.
+  - Configuration should be flat and explicit: typed `dataclass` configs + YAML presets (`configs/`)
+    with CLI overrides are preferred for new recipes (avoid multi-level config inheritance and avoid
+    growing giant ad-hoc `argparse` blocks). Resolve defaults before training and save the resolved
+    config in the checkpoint.
+- **Training recipes follow the reproducibility contract (`recipes/train_wm.py` et al.)**:
   - Seed every epoch from `(seed, epoch)` so resume is exact.
   - Refuse a resume that changes the experiment (`check_resume`).
   - Record provenance and the dataset fingerprint in checkpoints.
   - Compile after loading a checkpoint.
-  - Log validation on held-out episodes.
+  - Log validation on held-out data/episodes and latent health metrics.
 - **Backward compatibility**: a new setting that changes computation without changing parameter
   shapes (an activation, an attention topology, a quadrature) must default to the old behavior when
   an older checkpoint lacks it (see `LEGACY_ARGS` and `cleanjepa.checkpoint.build_world_model`).
 - **Fidelity**: every method states its paper in the module docstring, and every recipe lists its
-  remaining differences from the official code in its docstring.
+  remaining differences from the official code in its docstring. Prioritize exact compatibility when
+  it enables loading official pretrained checkpoints (e.g. I-JEPA, V-JEPA, V-JEPA 2).
 
 ## Performance implementation rules
 
-- Use PyTorch-native optimizations:
+- Prefer PyTorch-native optimizations first:
   - attention: `scaled_dot_product_attention`
-  - compilation and precision: `torch.compile` (via `maybe_compile`), AMP, fused AdamW (`make_adamw`)
+  - compilation and precision: `torch.compile` (via `maybe_compile`, avoiding mask-induced graph
+    breaks), BF16/FP8 AMP, fused AdamW (`make_adamw`), selective activation checkpointing
+  - scaling: DDP and FSDP2 (`fully_shard`), differentiable `all_gather_with_grad`
   - hot paths: vectorized math (e.g. SIGReg and RDMReg statistics) and avoiding redundant work (e.g.
     per-frame AdaLN)
-  - data: GPU-side preprocessing (`gpu_normalize_pixels`)
-- A custom kernel (e.g. Triton) is allowed only with all of the following:
+  - data: GPU-side preprocessing and augmentations (`gpu_normalize_pixels`)
+  - planning / rollout acceleration: compiled rollouts, CUDA graphs, and KV-cache reuse for
+    autoregressive predictors are welcome when tested against the reference path
+- A custom kernel (e.g. Triton, under an optional `[kernels]` extra) is allowed with all of the
+  following:
   - one self-contained file
   - an automatic pure-PyTorch fallback
   - a test that checks numerical equivalence with that fallback
   - a measured speedup from `recipes/bench_speed.py`, reported in the PR
-- Do not add serving or inference-engine infrastructure (paged caches, request schedulers, custom
-  runtimes in the style of vLLM or SGLang), C++/CUDA extensions that need a build step, or kernels
+- Do not add general serving infrastructure (HTTP servers, request schedulers, multi-tenant paged
+  caches in the style of vLLM or SGLang), C++/CUDA extensions that need a build step, or kernels
   that no recipe uses.
 
 ## Code style
@@ -180,7 +196,7 @@ PyTorch 2.1 (`test-min-versions`). CI is CPU-only.
   - `fix(<scope>)` for a bug or numerical fix
   - `refactor(<scope>)` for restructuring without a behavior change
   - `docs`, `test`, `ci`, and `chore` (packaging, `.gitignore`, metadata)
-- **Scopes**: `models`, `reg`, `planners`, `data`, `recipes`, `tests`, `repo`.
+- **Scopes**: `models`, `masking`, `reg`, `optim`, `systems`, `planners`, `data`, `eval`, `configs`, `recipes`, `tests`, `repo`.
 - **Pull requests**: merge with *Squash and merge* only (the repository allows no other method), so
   each PR lands on `main` as one commit. Set the PR title to a Conventional Commits subject before
   merging; it becomes the commit subject. Maintainer fixes to a contributor's PR are pushed to the
