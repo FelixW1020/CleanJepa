@@ -13,8 +13,18 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+
+      - name: Check whitespace
+        if: github.event_name == 'pull_request'
+        # Pass the ref through the environment, never interpolated into the script.
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          git diff --check FETCH_HEAD HEAD
 
       - uses: actions/setup-python@v7
         with:
@@ -46,6 +56,7 @@ jobs:
   # the required "test" check name unchanged.
   test-min-versions:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
