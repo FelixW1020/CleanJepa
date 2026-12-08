@@ -22,6 +22,25 @@ from cleanjepa.checkpoint import (
     load_world_model,
 )
 
+# Configs
+from cleanjepa.configs import (
+    DataConfig,
+    EncoderConfig,
+    MaskingConfig,
+    ObjectiveConfig,
+    OptimConfig,
+    PredictorConfig,
+    SystemConfig,
+    TrainConfig,
+    apply_overrides,
+    config_mismatches,
+    from_dict,
+    load_config,
+    parse_config_cli,
+    save_config,
+    to_dict,
+)
+
 # Data
 from cleanjepa.data import HDF5TrajectoryDataset, resolve_data, split_episodes
 
@@ -47,6 +66,25 @@ from cleanjepa.evaluation import (
     rollout_mse,
 )
 
+# Hub & pretrained weights
+from cleanjepa.hub import (
+    HUB_FORMAT,
+    convert_official_ijepa_state_dict,
+    from_pretrained,
+    load_official_ijepa_encoder,
+    save_pretrained,
+)
+
+# Masking
+from cleanjepa.masking import (
+    MultiBlock2DMasker,
+    MultiBlock3DMasker,
+    MultiViewGenerator,
+    build_masker,
+    list_maskers,
+    register_masker,
+)
+
 # Models
 from cleanjepa.models import (
     ACPredictor,
@@ -63,8 +101,12 @@ from cleanjepa.models import (
     ViTEncoder,
     VJEPA2ACWorldModel,
     build_encoder,
+    build_predictor,
     import_encoder_modules,
+    list_encoders,
+    list_predictors,
     register_encoder,
+    register_predictor,
 )
 
 # Planners
@@ -78,11 +120,28 @@ from cleanjepa.planners import (
     build_planner,
 )
 
+# Probes
+from cleanjepa.probes import (
+    extract_features,
+    knn_evaluate,
+    linear_probe_evaluate,
+)
+
 # Provenance
 from cleanjepa.provenance import file_fingerprint, run_metadata
 
 # Regularizers
-from cleanjepa.regularizers import SADL, DSReg, EMAEncoder, RDMReg, SIGReg, VICReg
+from cleanjepa.regularizers import (
+    SADL,
+    DSReg,
+    EMAEncoder,
+    RDMReg,
+    SIGReg,
+    VICReg,
+    build_objective,
+    list_objectives,
+    register_objective,
+)
 
 # Result files
 from cleanjepa.results import load_results, make_result, summarize, write_result
@@ -110,6 +169,22 @@ __all__ = [
     "export_world_model",
     "export_world_model_safetensors",
     "load_world_model",
+    # Configs
+    "DataConfig",
+    "EncoderConfig",
+    "MaskingConfig",
+    "ObjectiveConfig",
+    "OptimConfig",
+    "PredictorConfig",
+    "SystemConfig",
+    "TrainConfig",
+    "apply_overrides",
+    "config_mismatches",
+    "from_dict",
+    "load_config",
+    "parse_config_cli",
+    "save_config",
+    "to_dict",
     # Data
     "HDF5TrajectoryDataset",
     "resolve_data",
@@ -131,6 +206,19 @@ __all__ = [
     "effective_rank",
     "latent_diagnostics",
     "rollout_mse",
+    # Hub & pretrained weights
+    "HUB_FORMAT",
+    "convert_official_ijepa_state_dict",
+    "from_pretrained",
+    "load_official_ijepa_encoder",
+    "save_pretrained",
+    # Masking
+    "MultiBlock2DMasker",
+    "MultiBlock3DMasker",
+    "MultiViewGenerator",
+    "build_masker",
+    "list_maskers",
+    "register_masker",
     # Models
     "ACPredictor",
     "ActionEmbedder",
@@ -146,8 +234,12 @@ __all__ = [
     "ViTEncoder",
     "VJEPA2ACWorldModel",
     "build_encoder",
+    "build_predictor",
     "import_encoder_modules",
+    "list_encoders",
+    "list_predictors",
     "register_encoder",
+    "register_predictor",
     # Planners
     "CEMSolver",
     "DirectPlanner",
@@ -156,6 +248,10 @@ __all__ = [
     "MPCPolicy",
     "MPPISolver",
     "build_planner",
+    # Probes
+    "extract_features",
+    "knn_evaluate",
+    "linear_probe_evaluate",
     # Provenance
     "file_fingerprint",
     "run_metadata",
@@ -166,6 +262,9 @@ __all__ = [
     "SADL",
     "SIGReg",
     "VICReg",
+    "build_objective",
+    "list_objectives",
+    "register_objective",
     # Result files
     "load_results",
     "make_result",
