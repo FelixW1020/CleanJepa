@@ -553,6 +553,102 @@ def test_grid9_oracle_reaches_every_goal_in_the_fewest_moves(level):
     assert not still["success"].any() and torch.equal(still["final_l1"], gap.float())
 
 
+def _recorded_walks(tasks, spare=0):
+    """One recorded walk per L0 task from its start to its goal, rows first.
+
+    Returns frames (B, T, 3, 72, 72) uint8, moves (B, T) indices of ACTIONS, and the walk lengths (B,) in
+    moves, where T is the longest walk plus 1 + `spare` frames; after its walk an episode stays at the goal.
+    """
+    from cleanjepa.worlds import Grid9World
+
+    gap = tasks.goal_cell - tasks.start.agent  # (B, 2)
+    rows, fewest = gap[:, 0].abs(), gap.abs().sum(1)
+    down, right = 1 + (gap[:, 0] > 0).long(), 3 + (gap[:, 1] > 0).long()
+    world = Grid9World("l0", tasks.num_tasks)
+    world.agent = tasks.start.agent.clone()
+    frames, moves = [], []
+    for t in range(int(fewest.max()) + 1 + spare):
+        frames.append(world.render())
+        moves.append(torch.where(t < rows, down, torch.where(t < fewest, right, 0)))
+        world.step(moves[-1])
+    return torch.stack(frames, 1), torch.stack(moves, 1), fewest
+
+
+def test_lookup_policy_replays_the_recorded_way_to_each_goal():
+    """Each task has one recorded walk from its start to its goal, so the lookup takes exactly as many moves."""
+    from cleanjepa.worlds import LookupPolicy, thumbnails
+    from cleanjepa.worlds.grid9 import ACTIONS
+
+    B = 8
+    tasks = Grid9PlanningWorld("l0", B, seed=0)
+    frames, moves, fewest = _recorded_walks(tasks, spare=2)
+    assert fewest.min() < fewest.max()
+    frames = thumbnails(frames.flatten(0, 1)).reshape(B, -1, 243)
+    # Padding that would win if it were used: the start, then the goal one frame later, by a move away from the goal.
+    for b in range(B):
+        end = int(fewest[b]) + 1
+        frames[b, end], frames[b, end + 1] = frames[b, 0], frames[b, end - 1]
+        moves[b, end] = int(moves[b, 0]) + (1 if moves[b, 0] % 2 else -1)  # The opposite move.
+
+    budget = int(fewest.max())
+    lookup = LookupPolicy(frames, ACTIONS[moves].float(), fewest + 1, budget, torch.Generator().manual_seed(0))
+    out = tasks.rollout(lookup, budget=budget)
+    assert out["success"].all() and torch.equal(out["steps"], fewest)
+    each = torch.arange(B)
+    gap = lookup.to_goal[each, each, fewest] - lookup.time[fewest]  # Between each goal frame and the end of its walk.
+    assert gap.max() < lookup.TIE  # They are identical, but in float32 rounding puts them further apart than that.
+
+
+def test_lookup_policy_prefers_the_shortest_stretch_that_fits_and_draws_ties():
+    """Three recorded ways lead from the start to the goal, and a fourth, shorter one ends close to it."""
+    from cleanjepa.worlds import LookupPolicy, thumbnails
+
+    start, other, near, goal = 0, 80, 250, 255  # Gray levels: each frame is one 8 x 8 square.
+    episodes = [[start, other, other, goal], [start, other, goal], [start, other, goal], [start, near]]
+    gray = torch.tensor([e + [goal] * (4 - len(e)) for e in episodes], dtype=torch.uint8)  # (E, T), padded with the goal
+    frames = gray[:, :, None, None, None].expand(-1, -1, 3, 8, 8)
+    actions = torch.arange(4.0)[:, None, None].expand(-1, 4, 1)  # (E, T, 1), each action is the number of its episode.
+    lengths, generator = torch.tensor([len(e) for e in episodes]), torch.Generator().manual_seed(0)
+    policy = LookupPolicy(thumbnails(frames.flatten(0, 1)).reshape(4, 4, 3), actions, lengths, 3, generator)
+
+    B = 64
+    now, active = frames[0, 0].expand(B, -1, -1, -1), torch.ones(B, dtype=torch.bool)
+    policy.set_goal(frames[0, 3].expand(B, -1, -1, -1))
+    for _ in range(2):  # With 3 and with 2 steps left, the two-step ways share the tasks.
+        assert set(policy.act(now, active).flatten().tolist()) == {1.0, 2.0}
+    assert (policy.act(now, active) == 3).all()  # With 1 step left, only the one-step way fits.
+
+
+def test_eval_plan_grid9_reports_the_lookup_baseline(tmp_path):
+    """With a training file that records a walk to every goal, the lookup solves every task; without --data it is not run."""
+    h5py = pytest.importorskip("h5py")
+    from cleanjepa.worlds import thumbnails
+    from cleanjepa.worlds.grid9 import ACTIONS
+
+    frames, moves, fewest = _recorded_walks(Grid9PlanningWorld("l0", 4, seed=0))
+    lengths = fewest + 1  # Episodes of different lengths, stored end to end.
+    keep = torch.arange(frames.size(1)) < lengths[:, None]  # (B, T)
+    data = tmp_path / "walks.h5"
+    with h5py.File(data, "w") as f:
+        f["pixels"] = frames[keep].permute(0, 2, 3, 1).numpy()  # (N, H, W, 3)
+        f["action"] = ACTIONS[moves[keep]].float().numpy()
+        f["ep_len"], f["ep_offset"] = lengths.numpy(), (lengths.cumsum(0) - lengths).numpy()
+
+    eval_plan, out = _load_recipe("eval_plan"), tmp_path / "plan.json"
+    loaded = eval_plan.load_recording(str(data))
+    assert torch.equal(loaded[0][keep], thumbnails(frames[keep])) and torch.equal(loaded[1][keep], ACTIONS[moves[keep]].float())
+    assert torch.equal(loaded[2], lengths)
+    eval_plan.main(["--env", "grid9-l0", "--num-eval", "4", "--budget", "12", "--data", str(data), "--out", str(out)])
+    result = json.loads(out.read_text())
+    assert set(result["metrics"]) == {"random/success_rate", "lookup/success_rate"}
+    assert result["metrics"]["lookup/success_rate"] == 1.0
+    assert result["config"]["lookup_data"]["path"] == str(data) and result["config"]["lookup_data"]["fingerprint"]
+
+    eval_plan.main(["--env", "grid9-l0", "--num-eval", "4", "--budget", "12", "--out", str(out)])
+    result = json.loads(out.read_text())
+    assert set(result["metrics"]) == {"random/success_rate"} and "lookup_data" not in result["config"]
+
+
 def test_grid9_push_tasks_move_the_block():
     from cleanjepa.worlds.grid9 import sample_tasks
 
