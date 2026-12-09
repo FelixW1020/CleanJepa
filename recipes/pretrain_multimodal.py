@@ -23,6 +23,13 @@ Differences from official VL-JEPA (Meta FAIR, 2025):
   - Supports video-text pairs (`data.source=video_jsonl` or `synthetic_video` with
     `encoder.name=video_vit`); clips are `(T, 3, H, W)` frames and the same cross-modal latent
     prediction loop runs unchanged.
+  - Optional direct global alignment (`objective.extra.align_weight > 0`) follows X-JEPA
+    (Kohankhaki et al., "Latent Prediction Needs Alignment", AACL-IJCNLP 2026,
+    DOI 10.18653/2026.aacl-long.232, Eq. 7-8): keep the predictive loss and add a small symmetric
+    InfoNCE on pooled vision/text latents. The paper's controlled image-text study finds
+    prediction-only latent JEPA gives near-zero zero-shot retrieval, while λ=0.10 direct
+    alignment reaches CLIP/SigLIP-level matching; this recipe applies the same term to video-text
+    as an explicit hypothesis, with a fixed temperature and optional DDP all-gather.
   - Supports bidirectional cross-modal latent prediction (`vision -> text` and `text -> vision`)
     and non-EMA anti-collapse objectives (`SIGReg`, `RDMReg`, `VICReg`) alongside `EMAEncoder`.
   - Runs an explicit PyTorch loop (CPU/CUDA/MPS) with optional `torchrun` DDP / FSDP2
@@ -55,7 +62,7 @@ Examples:
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -165,6 +172,20 @@ def resolve_config(cfg: TrainConfig) -> TrainConfig:
     p_extra["bidirectional"] = bool(p_extra.get("bidirectional", True))
     p_extra["norm_eps"] = float(p_extra.get("norm_eps", 1e-6))
 
+    # Direct global alignment from X-JEPA (arXiv/AACL 2026, DOI 10.18653/2026.aacl-long.232):
+    # a small symmetric InfoNCE on pooled vision/text features. Default 0 keeps the previous
+    # prediction-only objective byte-for-byte.
+    cfg.objective.extra["align_weight"] = float(cfg.objective.extra.get("align_weight", 0.0))
+    cfg.objective.extra["align_temp"] = float(cfg.objective.extra.get("align_temp", 0.07))
+    if cfg.objective.extra["align_weight"] < 0:
+        raise ValueError(
+            f"objective.extra.align_weight must be >= 0, got {cfg.objective.extra['align_weight']}."
+        )
+    if cfg.objective.extra["align_temp"] <= 0:
+        raise ValueError(
+            f"objective.extra.align_temp must be > 0, got {cfg.objective.extra['align_temp']}."
+        )
+
     if p_extra["text_embed_dim"] % p_extra["text_heads"] != 0:
         raise ValueError(
             f"text_embed_dim ({p_extra['text_embed_dim']}) must be divisible by "
@@ -202,6 +223,23 @@ def build_multimodal_model(cfg: TrainConfig) -> MultimodalJEPA:
         relu_out=(cfg.objective.name == "rdmreg"),
         norm_eps=float(p_extra["norm_eps"]),
     )
+
+
+def _resume_config(saved: Mapping[str, Any]) -> dict[str, Any]:
+    """Saved config with alignment defaults for checkpoints written before the option existed.
+
+    Those runs trained with the prediction-only objective, so missing alignment keys mean
+    `align_weight=0` and the default temperature. This keeps a default-off feature from blocking
+    resume while still detecting a real change to either value.
+    """
+    cfg = dict(saved)
+    objective = dict(cfg.get("objective", {}))
+    extra = dict(objective.get("extra", {}))
+    extra.setdefault("align_weight", 0.0)
+    extra.setdefault("align_temp", 0.07)
+    objective["extra"] = extra
+    cfg["objective"] = objective
+    return cfg
 
 
 def make_datasets(
@@ -256,6 +294,44 @@ def compute_retrieval_r1(vis_feats: torch.Tensor, txt_feats: torch.Tensor) -> tu
     return i2t_r1, t2i_r1
 
 
+def cross_modal_alignment_loss(
+    vis_feats: torch.Tensor,
+    txt_feats: torch.Tensor,
+    temperature: float = 0.07,
+) -> torch.Tensor:
+    """Symmetric InfoNCE between paired pooled vision and text features.
+
+    Direct global alignment follows X-JEPA (Kohankhaki et al., "Latent Prediction Needs
+    Alignment", AACL-IJCNLP 2026, DOI 10.18653/2026.aacl-long.232, Eq. 7-8): the prediction loss
+    is kept and a small symmetric contrastive term is added on normalized pooled features,
+    ``loss = prediction + align_weight * alignment``. The paper uses a learned temperature and
+    finds weight 0.10 a representative setting; this implementation uses a fixed temperature by
+    default so the alignment term adds no parameters to the checkpoint.
+
+    Args:
+        vis_feats: `(B, D)` pooled vision or video features.
+        txt_feats: `(B, D)` pooled text features, paired row-wise with `vis_feats`.
+        temperature: Positive logit temperature.
+
+    Returns:
+        Scalar symmetric InfoNCE loss.
+    """
+    if vis_feats.shape[0] != txt_feats.shape[0]:
+        raise ValueError(
+            f"vis_feats and txt_feats need the same batch size, got "
+            f"{vis_feats.shape[0]} and {txt_feats.shape[0]}."
+        )
+    if temperature <= 0:
+        raise ValueError(f"temperature must be > 0, got {temperature}.")
+    # Keep similarity matmul and temperature scaling in FP32 even when called under AMP.
+    with torch.autocast(device_type=vis_feats.device.type, dtype=torch.bfloat16, enabled=False):
+        v = F.normalize(vis_feats.float(), dim=-1, eps=1e-8)
+        t = F.normalize(txt_feats.float(), dim=-1, eps=1e-8)
+        logits = v @ t.T / temperature  # (B, B)
+        labels = torch.arange(v.size(0), device=v.device)
+        return 0.5 * (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels))
+
+
 def multimodal_forward_loss(
     pixels: torch.Tensor,
     input_ids: torch.Tensor,
@@ -268,8 +344,12 @@ def multimodal_forward_loss(
     amp_dtype: torch.dtype,
     use_amp: bool,
     reg_weight: float,
-    gather_reg: bool = False,
+    align_weight: float = 0.0,
+    align_temp: float = 0.07,
+    gather_batch: bool = False,
 ) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
     torch.Tensor,
     torch.Tensor,
     torch.Tensor,
@@ -280,9 +360,15 @@ def multimodal_forward_loss(
 ]:
     """Run one multimodal JEPA forward step (anti-collapse or EMA target).
 
+    `align_weight > 0` adds the direct global alignment term from X-JEPA (Eq. 7-8); it uses the
+    pooled online `z_vis`/`z_txt` pair, so it is available in both the anti-collapse and EMA paths.
+    With DDP, `gather_batch` gathers both alignment sides and the regularizer batch across ranks.
+
     Returns:
-        `(loss, pred_loss, reg_loss, cos_sim, vis_align, txt_align, extra_stats)` where
-        `vis_align` (`pred_txt`) and `txt_align` (`z_txt` / EMA `tgt_txt`) have shape `(B, D)`.
+        `(loss, pred_loss, reg_loss, cos_sim, vis_align, txt_align, direct_vis, direct_txt,
+        extra_stats)` where `vis_align` (`pred_txt`) and `txt_align` (`z_txt` / EMA `tgt_txt`)
+        have shape `(B, D)`, and `direct_vis`/`direct_txt` are the pooled online `z_vis`/`z_txt`
+        used by the direct retrieval metric.
     """
     extra_stats: dict[str, float] = {}
     if ema is not None:
@@ -306,9 +392,18 @@ def multimodal_forward_loss(
             else:
                 pred_loss = v2t_loss
         reg_loss = torch.zeros((), device=device, dtype=torch.float32)
-        loss = pred_loss
+        align_loss = torch.zeros((), device=device, dtype=torch.float32)
+        if align_weight > 0:
+            align_vis, align_txt = out["z_vis"], out["z_txt"]
+            if gather_batch:
+                align_vis, align_txt = all_gather_with_grad(align_vis), all_gather_with_grad(align_txt)
+            align_loss = cross_modal_alignment_loss(align_vis, align_txt, align_temp)
+            extra_stats["align_loss"] = float(align_loss.detach().item())
+        loss = pred_loss + align_weight * align_loss
         vis_align = pred_txt.detach().float()
         txt_align = tgt_txt.detach().float()
+        direct_vis = out["z_vis"].detach().float()
+        direct_txt = out["z_txt"].detach().float()
     else:
         with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
             out = model_run(pixels, input_ids, attention_mask)
@@ -326,15 +421,34 @@ def multimodal_forward_loss(
 
             # Regularize both vision and text latent distributions independently across batch B.
             joint_emb = torch.stack([z_vis, z_txt], dim=1)  # (B, 2, D)
-            if gather_reg:
+            if gather_batch:
                 joint_emb = all_gather_with_grad(joint_emb)
             reg_loss, extra_stats = call_regularizer(objective, joint_emb)
-            loss = pred_loss + reg_weight * reg_loss
+            align_loss = torch.zeros((), device=device, dtype=torch.float32)
+            if align_weight > 0:
+                align_vis, align_txt = z_vis, z_txt
+                if gather_batch:
+                    align_vis, align_txt = all_gather_with_grad(align_vis), all_gather_with_grad(align_txt)
+                align_loss = cross_modal_alignment_loss(align_vis, align_txt, align_temp)
+                extra_stats["align_loss"] = float(align_loss.detach().item())
+            loss = pred_loss + reg_weight * reg_loss + align_weight * align_loss
         vis_align = pred_txt.detach().float()
         txt_align = z_txt.detach().float()
+        direct_vis = z_vis.detach().float()
+        direct_txt = z_txt.detach().float()
 
     cos_sim = F.cosine_similarity(vis_align, txt_align, dim=-1).mean()
-    return loss, pred_loss, reg_loss, cos_sim, vis_align, txt_align, extra_stats
+    return (
+        loss,
+        pred_loss,
+        reg_loss,
+        cos_sim,
+        vis_align,
+        txt_align,
+        direct_vis,
+        direct_txt,
+        extra_stats,
+    )
 
 
 @torch.no_grad()
@@ -362,6 +476,8 @@ def validate(
     sum_cos = 0.0
     vis_all: list[torch.Tensor] = []
     txt_all: list[torch.Tensor] = []
+    direct_vis_all: list[torch.Tensor] = []
+    direct_txt_all: list[torch.Tensor] = []
 
     try:
         with ExitStack() as stack:
@@ -379,7 +495,7 @@ def validate(
                 input_ids = input_ids.to(device, non_blocking=non_blocking)
                 attention_mask = attention_mask.to(device, non_blocking=non_blocking)
                 bsz = px.size(0)
-                loss, pred_loss, reg_loss, cos_sim, vis_align, txt_align, _ = (
+                loss, pred_loss, reg_loss, cos_sim, vis_align, txt_align, direct_vis, direct_txt, _ = (
                     multimodal_forward_loss(
                         pixels=px,
                         input_ids=input_ids,
@@ -392,6 +508,8 @@ def validate(
                         amp_dtype=amp_dtype,
                         use_amp=use_amp,
                         reg_weight=cfg.objective.weight,
+                        align_weight=cfg.objective.extra["align_weight"],
+                        align_temp=cfg.objective.extra["align_temp"],
                     )
                 )
                 total_samples += bsz
@@ -401,6 +519,8 @@ def validate(
                 sum_cos += float(cos_sim.item()) * bsz
                 vis_all.append(vis_align.cpu())
                 txt_all.append(txt_align.cpu())
+                direct_vis_all.append(direct_vis.cpu())
+                direct_txt_all.append(direct_txt.cpu())
     finally:
         torch.set_rng_state(cpu_rng_state)
         if cuda_rng_state is not None:
@@ -412,6 +532,9 @@ def validate(
     all_txt = torch.cat(txt_all, dim=0)
     diag = latent_diagnostics(all_vis)
     i2t_r1, t2i_r1 = compute_retrieval_r1(all_vis, all_txt)
+    direct_i2t_r1, direct_t2i_r1 = compute_retrieval_r1(
+        torch.cat(direct_vis_all, dim=0), torch.cat(direct_txt_all, dim=0)
+    )
     return {
         "val_loss": sum_loss / total_samples,
         "val_pred_loss": sum_pred / total_samples,
@@ -421,6 +544,8 @@ def validate(
         "val_emb_std": float(diag["emb_std"].item()),
         "val_i2t_r1": i2t_r1,
         "val_t2i_r1": t2i_r1,
+        "val_direct_i2t_r1": direct_i2t_r1,
+        "val_direct_t2i_r1": direct_t2i_r1,
     }
 
 
@@ -537,7 +662,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             ignore_keys = (
                 RESUME_FREE_KEYS | WSD_COOLDOWN_FREE_KEYS if is_wsd_cooldown else RESUME_FREE_KEYS
             )
-            mismatches = config_mismatches(ckpt["config"], cfg, ignore=ignore_keys)
+            mismatches = config_mismatches(_resume_config(ckpt["config"]), cfg, ignore=ignore_keys)
             if mismatches:
                 details = ", ".join(
                     f"{k}: {old!r} -> {new!r}" for k, (old, new) in mismatches.items()
@@ -641,7 +766,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 wd = compute_wd(global_step, total_steps, cfg.optim)
                 apply_lr_wd(optimizer, lr, wd)
 
-                loss, pred_loss, reg_loss, cos_sim, vis_align, txt_align, extra_stats = (
+                loss, pred_loss, reg_loss, cos_sim, vis_align, txt_align, _, _, extra_stats = (
                     multimodal_forward_loss(
                         pixels=px,
                         input_ids=input_ids,
@@ -654,7 +779,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                         amp_dtype=amp_dtype,
                         use_amp=use_amp,
                         reg_weight=cfg.objective.weight,
-                        gather_reg=distributed,
+                        align_weight=cfg.objective.extra["align_weight"],
+                        align_temp=cfg.objective.extra["align_temp"],
+                        gather_batch=distributed,
                     )
                 )
 
