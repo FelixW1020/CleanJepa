@@ -87,13 +87,13 @@ Optional extras: `[vision]`, `[video]`, `[multimodal]`, `[wm]`, `[kernels]`. Mul
 <td width="33%" valign="top"><b><a href="https://arxiv.org/abs/2506.09985">V-JEPA 2-AC</a></b><br><code>train_vjepa2_ac.py</code><br><sub><code>ACPredictor</code> · <code>VJEPA2ACWorldModel</code></sub></td>
 </tr>
 <tr>
-<td width="33%" valign="top"><b><a href="https://arxiv.org/abs/2610.12818">LeWAM</a></b><br><code>train_lewam.py --preset gr</code><br><sub><code>LeWAM</code> · <code>LeWAMPlanner</code></sub></td>
+<td width="33%" valign="top"><b><a href="https://arxiv.org/abs/2610.12818">LeWAM</a> / <a href="https://github.com/halcdev/playwm">PlayWM</a></b><br><code>train_lewam.py</code> · <code>--preset playwm</code><br><sub><code>LeWAM</code> · <code>GoalValueCritic</code> · <code>PlayWMPlanner</code></sub></td>
 <td width="33%" valign="top"><b><a href="https://arxiv.org/abs/2607.26056">INTACT</a> / <a href="https://arxiv.org/abs/2611.21596">SADL</a></b><br><code>--preset intact</code> · <code>--sadl-weight</code><br><sub><code>DirectPlanner</code> · <code>SADL</code> bridge</sub></td>
 <td width="33%" valign="top"><b><a href="https://arxiv.org/abs/2610.09457">DSReg</a> / <a href="https://arxiv.org/abs/2610.12349">SplitJEPA</a></b><br><code>--dsreg</code> · <code>--preset splitjepa</code><br><sub>Rotation head · <code>SplitProjector</code> · <code>eval_latents.py</code></sub></td>
 </tr>
 </table>
 
-Planners: `CEMSolver`, `MPPISolver`, `GradientPlanner`, `DirectPlanner`, and `LeWAMPlanner`.
+Planners: `CEMSolver`, `MPPISolver`, `GradientPlanner`, `DirectPlanner`, `LeWAMPlanner`, and `PlayWMPlanner`.
 
 ## Use it as a library
 

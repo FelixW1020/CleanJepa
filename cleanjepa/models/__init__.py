@@ -13,6 +13,16 @@ from cleanjepa.models.intact import IntentActionActor, construct_intents, intent
 from cleanjepa.models.jepa import JEPAWorldModel
 from cleanjepa.models.lewam import LeWAM
 from cleanjepa.models.masked_predictor import MaskedPredictor
+from cleanjepa.models.playwm import (
+    ActionProposer,
+    GoalValueCritic,
+    awr_proposer_loss,
+    gcivl_loss,
+    playwm_heads_loss,
+    sample_hindsight_goals,
+    snap_actions,
+    steps_from_value,
+)
 from cleanjepa.models.predictor import (
     ActionEmbedder,
     ARPredictor,
@@ -32,9 +42,11 @@ from cleanjepa.models.vit import ViTEncoder
 __all__ = [
     "ACPredictor",
     "ActionEmbedder",
+    "ActionProposer",
     "ARPredictor",
     "ENCODERS",
     "FrozenDINOv2Encoder",
+    "GoalValueCritic",
     "IntentActionActor",
     "JEPAWorldModel",
     "LeWAM",
@@ -53,6 +65,12 @@ __all__ = [
     "register_encoder",
     "register_predictor",
     "VJEPA2ACWorldModel",
+    "awr_proposer_loss",
     "construct_intents",
+    "gcivl_loss",
     "intent_action_loss",
+    "playwm_heads_loss",
+    "sample_hindsight_goals",
+    "snap_actions",
+    "steps_from_value",
 ]

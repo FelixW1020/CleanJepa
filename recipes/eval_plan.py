@@ -32,8 +32,10 @@ carries the unexecuted plan tail into the next initial mean), `mppi` (`--mppi-no
 fixed sampling std), `grad`
 (JEPAWorldModel only), `direct` (`train_wm.py --intact` checkpoints only: INTACT's search-free
 `DirectPlanner` takes the actor's mean action for the goal intent; the actor's previous action is
-the last of the history's past actions, zeros on swm), and `lewam` (LeWAM checkpoints only:
-`LeWAMPlanner` refines `--num-proposals` samples of LeWAM's own policy with `--n-steps` Adam steps). Toy and Grid9 show the
+the last of the history's past actions, zeros on swm), `lewam` (LeWAM checkpoints only:
+`LeWAMPlanner` refines `--num-proposals` samples of LeWAM's own policy with `--n-steps` Adam steps),
+and `playwm` (`train_wm.py --playwm` checkpoints only: `PlayWMPlanner` rolls out proposer-guided
+candidates and scores them with the steps-to-goal critic). Toy and Grid9 show the
 planner the model's frame history, whose first frames repeat the start frame with the world's rest
 action between copies (`LeWAMPlanner` treats them as padding); swm shows only the newest frame, as
 LeWM's evaluation does.
@@ -119,7 +121,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--encoder-module", action="append", default=[], metavar="MODULE",
         help="Import MODULE before building the model, for an encoder it registers with register_encoder (repeatable).",
     )  # fmt: skip
-    p.add_argument("--planner", choices=["cem", "mppi", "grad", "direct", "lewam"], default="cem")
+    p.add_argument("--planner", choices=["cem", "mppi", "grad", "direct", "lewam", "playwm"], default="cem")
     p.add_argument("--num-eval", type=int, default=None, help="Number of tasks (toy: 100, otherwise 50).")
     p.add_argument("--horizon", type=int, default=None, help="Planned model steps (toy: --reach-steps, Grid9: 8, swm: 5).")
     p.add_argument("--budget", type=int, default=None, help="Executed steps per task (toy: 2 * --reach-steps, Grid9: 25, swm: 50).")
@@ -134,6 +136,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="Autocast dtype for planner rollouts; costs stay FP32 (default: none).")  # fmt: skip
     p.add_argument("--num-proposals", type=int, default=32, help="lewam: policy samples per replanning step.")
     p.add_argument("--grad-tr", type=float, default=0.0, help="lewam: trust-region weight to the policy sample.")
+    p.add_argument("--playwm-sigma", type=float, default=0.5, help="playwm: noise scale on proposer actions.")
+    p.add_argument("--playwm-hold", type=int, default=1, help="playwm: steps each noise draw is held.")
+    p.add_argument("--playwm-score", choices=["final", "min"], default="final",
+                   help="playwm: score candidates by final step or min steps over horizon.")  # fmt: skip
     p.add_argument("--seed", type=int, default=None, help="Seeds the tasks and the planner (swm: 42, otherwise 0).")
     p.add_argument("--device", type=str, default="auto", help="auto (CUDA, then MPS, then CPU), cpu, mps, or cuda.")
     p.add_argument("--out", type=str, default=None, help="Optional cleanjepa.result/v1 JSON output path.")
@@ -261,6 +267,8 @@ def make_planner(args: argparse.Namespace, model: torch.nn.Module, cfg: dict, de
         raise SystemExit("--planner lewam needs a train_lewam.py checkpoint.")
     if args.planner == "direct" and getattr(model, "intent_actor", None) is None:
         raise SystemExit("--planner direct needs a train_wm.py --intact checkpoint.")
+    if args.planner == "playwm" and getattr(model, "goal_critic", None) is None:
+        raise SystemExit("--planner playwm needs a train_wm.py --playwm checkpoint.")
     if args.planner == "grad" and lewam:
         raise SystemExit("--planner grad differentiates JEPAWorldModel.predict; use lewam, cem, or mppi for LeWAM.")
     if args.amp != "none" and args.planner in ("lewam", "direct"):
@@ -275,6 +283,7 @@ def make_planner(args: argparse.Namespace, model: torch.nn.Module, cfg: dict, de
     return build_planner(
         args.planner, model, args.horizon, args.num_samples, args.n_steps, args.max_batch,
         intent_mode=cfg.get("intact_mode", "goal_displacement"), noise_std=args.mppi_noise_std, amp=args.amp,
+        playwm_sigma=args.playwm_sigma, playwm_hold=args.playwm_hold, playwm_score=args.playwm_score, seed=args.seed,
     )  # fmt: skip
 
 
@@ -290,6 +299,8 @@ def main(argv: list[str] | None = None) -> None:
         config["mppi_noise_std"] = args.mppi_noise_std
     if args.planner == "lewam":
         config.update(num_proposals=args.num_proposals, grad_tr=args.grad_tr)
+    if args.planner == "playwm":
+        config["playwm"] = {"sigma": args.playwm_sigma, "hold": args.playwm_hold, "score": args.playwm_score}
 
     device = model = cfg = action_stats = None  # Without --ckpt only the baselines run.
     if args.ckpt is None:

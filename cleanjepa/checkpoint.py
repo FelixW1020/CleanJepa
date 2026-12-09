@@ -30,6 +30,8 @@ from pathlib import Path
 import torch
 
 from cleanjepa.models import (
+    ActionProposer,
+    GoalValueCritic,
     IntentActionActor,
     JEPAWorldModel,
     LeWAM,
@@ -114,6 +116,14 @@ def build_world_model(
             cfg["embed_dim"], k=cfg["dsreg_k"], ridge=cfg["dsreg_ridge"], anchors=cfg["dsreg_anchors"],
             momentum=cfg["dsreg_momentum"],
         )  # fmt: skip
+    goal_critic = action_proposer = None
+    if cfg.get("playwm", False):  # Checkpoints from before PlayWM training have no critic/proposer.
+        goal_critic = GoalValueCritic(
+            cfg["embed_dim"], hidden_dim=cfg["playwm_hidden"], depth=cfg["playwm_depth"], gamma=cfg["playwm_gamma"]
+        )
+        action_proposer = ActionProposer(
+            cfg["embed_dim"], action_dim, hidden_dim=cfg["playwm_hidden"], depth=cfg["playwm_depth"]
+        )
     return JEPAWorldModel(
         encoder=encoder,
         action_dim=action_dim,
@@ -133,6 +143,8 @@ def build_world_model(
         projector_act=cfg.get("projector_act", "silu"),
         intent_actor=intent_actor,
         dsreg_head=dsreg_head,
+        goal_critic=goal_critic,
+        action_proposer=action_proposer,
         # Checkpoints from before SplitJEPA training have one projector.
         split_invariant=cfg.get("split_invariant", 0),
     ).to(device)

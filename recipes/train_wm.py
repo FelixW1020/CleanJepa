@@ -10,6 +10,7 @@ Supports composing any combination of:
   - Disentangling  : optional DSReg rotation head trained alongside the encoder (--dsreg);
                      SplitJEPA's invariant and variant heads on matched pairs (--splitjepa)
   - Policy head    : optional INTACT intent-to-action actor (--intact), planned with eval_plan.py --planner direct
+  - Critic/proposer: optional PlayWM steps-to-goal critic & AWR proposer (--playwm), planned with eval_plan.py --planner playwm
   - Experiment infra: AMP (--amp bf16|fp16), --compile, collapse diagnostics, JSONL / W&B logging, --resume,
                      --keep-last N (prune older epoch checkpoints)
   - Multi-GPU: launch with torchrun; --batch-size is the global batch, split evenly across ranks
@@ -62,6 +63,10 @@ Examples:
   # INTACT: LeWM plus the intent-to-action actor, then search-free planning
   python recipes/train_wm.py --data CleanJepa/toy-square/toy.h5 --preset toy,intact --save-dir runs/toy_intact
   python recipes/eval_plan.py --env toy --ckpt runs/toy_intact/epoch_10.pt --planner direct
+
+  # PlayWM: LeWM plus the GCIVL steps-to-goal critic and AWR action proposer
+  python recipes/train_wm.py --data CleanJepa/toy-square/toy.h5 --preset toy,playwm --save-dir runs/toy_playwm
+  python recipes/eval_plan.py --env toy --ckpt runs/toy_playwm/epoch_10.pt --planner playwm
 
 Memory: `--batch-size` and `--img-size` set the training activation footprint, and patch
 representations cost more than CLS. The parser defaults (224 px, batch 128) target a large card.
@@ -176,6 +181,13 @@ window as in LeWM instead of every adjacent transition, the world model is Clean
 direct head MLP has BatchNorm where the official pred_proj has none, and its action encoder is
 Linear-SiLU-Linear where the official one adds a 4x-wide hidden layer), and the LR schedule is
 train_wm.py's warmup-cosine (official: constant 5e-4).
+
+PlayWM (`--playwm`, github.com/halcdev/playwm) attaches a twin-MLP steps-to-goal critic
+(`GoalValueCritic`, trained with GCIVL expectile TD against an EMA target) and an advantage-weighted
+regression action proposer (`ActionProposer`) to any CLS `JEPAWorldModel` on detached embeddings, so
+world-model gradients are unchanged. Both heads are saved inside the standard `JEPAWorldModel`
+checkpoint (`goal_critic`, `action_proposer`) and planned with `eval_plan.py --planner playwm`.
+Differences from the standalone PlayWM repository are listed in `cleanjepa/models/playwm.py`.
 """
 
 from __future__ import annotations
@@ -197,7 +209,9 @@ from torch.utils.data import DataLoader, Dataset, DistributedSampler, RandomSamp
 
 from cleanjepa import (
     SADL,
+    ActionProposer,
     DSReg,
+    GoalValueCritic,
     IntentActionActor,
     JEPAWorldModel,
     RDMReg,
@@ -235,7 +249,7 @@ from cleanjepa.data import (
     resolve_data,
     split_episodes,
 )
-from cleanjepa.models import intent_action_loss
+from cleanjepa.models import intent_action_loss, playwm_heads_loss
 from cleanjepa.training import (
     append_jsonl,
     export_pretrained_bundle,
@@ -261,7 +275,8 @@ LEGACY_ARGS = {
     "intact_depth": 3, "dsreg": False, "dsreg_lr": 1e-2, "dsreg_k": 32, "dsreg_ridge": 1e-3, "dsreg_anchors": 256,
     "dsreg_obs_size": 16, "dsreg_momentum": 0.99, "dsreg_refit": 512, "dsreg_refit_steps": 1000, "dsreg_refit_restarts": 4,
     "splitjepa": False, "split_invariant": 0, "split_inv_weight": 1.0, "split_pair_key": "pos", "split_pair_axis": 0,
-    "split_pair_bins": 0,
+    "split_pair_bins": 0, "playwm": False, "playwm_gamma": 0.99, "playwm_tau": 0.5, "playwm_ema": 0.005,
+    "playwm_beta": 10.0, "playwm_hidden": 512, "playwm_depth": 3, "playwm_lr": 3e-4,
 }  # fmt: skip
 # Settings that only matter for one regularizer.
 REG_ARGS = {
@@ -277,6 +292,7 @@ PRESETS: dict[str, dict[str, object]] = {
     "lpwm": {"rep": "cls", "head": "direct", "reg": "rdmreg", "rdm_p": 1.0, "rdm_mu": 0.0},
     "vicreg": {"rep": "cls", "head": "direct", "reg": "vicreg"},
     "intact": {"rep": "cls", "head": "direct", "reg": "sigreg", "intact": True},
+    "playwm": {"rep": "cls", "head": "direct", "reg": "sigreg", "playwm": True},
     # SplitJEPA's official representation loss uses VICReg with variance 1.0 and covariance 0.04.
     "splitjepa": {"rep": "cls", "head": "direct", "reg": "vicreg", "reg_weight": 0.04, "splitjepa": True},
     # DINO-WM predicts raw frozen DINOv2 patch features, which cannot collapse: no projector or regularizer.
@@ -369,6 +385,14 @@ WM_LEGACY_FIELDS: dict[str, str] = {
     "splitjepa.pair_key": "split_pair_key",
     "splitjepa.pair_axis": "split_pair_axis",
     "splitjepa.pair_bins": "split_pair_bins",
+    "playwm.enabled": "playwm",
+    "playwm.gamma": "playwm_gamma",
+    "playwm.tau": "playwm_tau",
+    "playwm.ema": "playwm_ema",
+    "playwm.beta": "playwm_beta",
+    "playwm.hidden": "playwm_hidden",
+    "playwm.depth": "playwm_depth",
+    "playwm.lr": "playwm_lr",
     "sadl_weight": "sadl_weight",
     "epochs": "epochs",
     "save_dir": "save_dir",
@@ -573,6 +597,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--split-pair-key", type=str, default="pos", help="Per-frame label in the data file that pairs share.")
     p.add_argument("--split-pair-axis", type=int, default=0, help="Label column the pairs share (toy: 0 = column x, 1 = row y).")
     p.add_argument("--split-pair-bins", type=int, default=0, help="Label bins over [0, 1] (0 = the toy file's size/square attributes, or integer labels by value).")
+    # PlayWM critic and proposer heads
+    p.add_argument("--playwm", action="store_true", help="Train PlayWM's GCIVL steps-to-goal critic and AWR proposer on detached latents.")
+    p.add_argument("--playwm-gamma", type=float, default=0.99, help="GCIVL discount factor in (0, 1).")
+    p.add_argument("--playwm-tau", type=float, default=0.5, help="GCIVL expectile parameter in (0, 1).")
+    p.add_argument("--playwm-ema", type=float, default=0.005, help="EMA target update rate for the critic in (0, 1].")
+    p.add_argument("--playwm-beta", type=float, default=10.0, help="AWR inverse temperature for the action proposer.")
+    p.add_argument("--playwm-hidden", type=int, default=512, help="Critic and proposer MLP width.")
+    p.add_argument("--playwm-depth", type=int, default=3, help="Critic and proposer MLP hidden layers.")
+    p.add_argument("--playwm-lr", type=float, default=3e-4, help="Adam learning rate for the critic and proposer heads.")
     # Optimization & runtime
     p.add_argument("--epochs", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=128)
@@ -643,6 +676,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             p.error("--split-inv-weight and --split-pair-bins must be non-negative.")
     else:
         args.split_invariant = 0
+    if args.playwm:
+        if args.rep != "cls":
+            p.error("--playwm needs --rep cls: the critic and proposer act on one latent per frame.")
+        if not (0.0 < args.playwm_gamma < 1.0) or not (0.0 < args.playwm_tau < 1.0) or not (0.0 < args.playwm_ema <= 1.0):
+            p.error("--playwm-gamma and --playwm-tau must be in (0, 1), and --playwm-ema in (0, 1].")
+        if args.playwm_beta <= 0.0 or args.playwm_lr <= 0.0 or min(args.playwm_hidden, args.playwm_depth) < 1:
+            p.error("--playwm-beta and --playwm-lr must be > 0, and --playwm-hidden / --playwm-depth >= 1.")
     return args
 
 
@@ -918,6 +958,16 @@ def main() -> None:
             if args.dsreg
             else None
         ),
+        goal_critic=(
+            GoalValueCritic(args.embed_dim, hidden_dim=args.playwm_hidden, depth=args.playwm_depth, gamma=args.playwm_gamma)
+            if args.playwm
+            else None
+        ),
+        action_proposer=(
+            ActionProposer(args.embed_dim, action_dim, hidden_dim=args.playwm_hidden, depth=args.playwm_depth)
+            if args.playwm
+            else None
+        ),
         split_invariant=args.split_invariant,
     ).to(device)
 
@@ -933,12 +983,22 @@ def main() -> None:
             print("[CleanJepa] WARNING: --reg none with trainable targets is expected to collapse (ablation only).")
     sadl_fn = SADL(reg_fn) if args.sadl_weight > 0 else None
 
-    # The DSReg head has its own optimizer: it learns from detached embeddings, and AdamW's weight
-    # decay would pull its rotation generator back toward the start.
-    trainable_params = [p for n, p in model.named_parameters() if p.requires_grad and not n.startswith("dsreg_head.")]
+    # Detached auxiliary heads (DSReg, PlayWM) have their own Adam optimizers so world-model weight
+    # decay and gradients stay untouched.
+    _aux_prefixes = ("dsreg_head.", "goal_critic.", "action_proposer.")
+    trainable_params = [p for n, p in model.named_parameters() if p.requires_grad and not n.startswith(_aux_prefixes)]
     optimizer = make_adamw(trainable_params, lr=args.lr, weight_decay=args.weight_decay, device=device)
     dsreg_head = model.dsreg_head
     dsreg_optimizer = torch.optim.Adam(dsreg_head.parameters(), lr=args.dsreg_lr) if dsreg_head is not None else None
+    playwm_params = (
+        [*model.goal_critic.parameters(), *model.action_proposer.parameters()]
+        if model.goal_critic is not None and model.action_proposer is not None
+        else []
+    )
+    playwm_optimizer = torch.optim.Adam(playwm_params, lr=args.playwm_lr) if playwm_params else None
+    playwm_critic_target = copy.deepcopy(model.goal_critic).eval() if model.goal_critic is not None else None
+    if playwm_critic_target is not None:
+        playwm_critic_target.requires_grad_(False)
     total_steps = args.epochs * len(loader)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, warmup_cosine(total_steps, max(1, total_steps // 20)))
     scaler = (
@@ -971,6 +1031,9 @@ def main() -> None:
             scaler.load_state_dict(ckpt["scaler"])
         if dsreg_optimizer is not None:
             dsreg_optimizer.load_state_dict(ckpt["dsreg_optimizer"])
+        if playwm_optimizer is not None:
+            playwm_optimizer.load_state_dict(ckpt["playwm_optimizer"])
+            playwm_critic_target.load_state_dict(ckpt["playwm_critic_target"])
         start_epoch = int(ckpt.get("epoch", 0)) + 1
         global_step = int(ckpt.get("global_step", (start_epoch - 1) * len(loader)))
         if main_rank:
@@ -988,13 +1051,16 @@ def main() -> None:
         else None
     )
     step_module: nn.Module = WorldModelStep(model, args.history_size, intact_cfg)
-    if world_size > 1 and dsreg_head is not None:
-        # The head never takes part in the forward pass, so DDP must not wait for its gradients;
-        # every rank updates it from the same gathered batch, with gradients averaged by hand.
-        DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(
-            step_module, [f"model.dsreg_head.{n}" for n, _ in dsreg_head.named_parameters()]
-            + [f"model.dsreg_head.{n}" for n, _ in dsreg_head.named_buffers()],
-        )  # fmt: skip
+    if world_size > 1:
+        ignored: list[str] = []
+        for attr in ("dsreg_head", "goal_critic", "action_proposer"):
+            sub = getattr(model, attr, None)
+            if sub is not None:
+                ignored += [f"model.{attr}.{n}" for n, _ in sub.named_parameters()]
+                ignored += [f"model.{attr}.{n}" for n, _ in sub.named_buffers()]
+        if ignored:
+            # Auxiliary heads learn from detached gathered batches outside DDP's forward().
+            DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(step_module, ignored)
     if world_size > 1:
         if device.type == "cuda":
             # Projector BatchNorm statistics over the global batch, as in single-GPU training.
@@ -1105,6 +1171,26 @@ def main() -> None:
                 torch.nn.utils.clip_grad_norm_(dsreg_head.parameters(), 10.0)
                 dsreg_optimizer.step()
                 reg_stats = {**reg_stats, **dsreg_stats}
+            if playwm_optimizer is not None:
+                # One GCIVL + AWR step on the detached gathered windows; seed per step so resume is exact.
+                pw_gen = torch.Generator().manual_seed(args.seed * 1_000_003 + global_step + 1)
+                pw_loss, pw_stats = playwm_heads_loss(
+                    model.goal_critic, playwm_critic_target, model.action_proposer,
+                    all_gather_with_grad(emb.detach()), all_gather_with_grad(actions[:, :-1].detach()),
+                    tau=args.playwm_tau, beta=args.playwm_beta, generator=pw_gen,
+                )  # fmt: skip
+                playwm_optimizer.zero_grad(set_to_none=True)
+                pw_loss.backward()
+                if world_size > 1:
+                    for p in playwm_params:
+                        if p.grad is not None:
+                            dist.all_reduce(p.grad)
+                            p.grad /= world_size
+                playwm_optimizer.step()
+                with torch.no_grad():
+                    for p_o, p_t in zip(model.goal_critic.parameters(), playwm_critic_target.parameters(), strict=True):
+                        p_t.lerp_(p_o, args.playwm_ema)
+                reg_stats = {**reg_stats, **pw_stats}
             lr_used = scheduler.get_last_lr()[0]  # Read before scheduler.step() moves to the next step's LR.
             scheduler.step()
             global_step += 1
@@ -1189,6 +1275,9 @@ def main() -> None:
                 extra["scaler"] = scaler.state_dict()
             if dsreg_optimizer is not None:
                 extra["dsreg_optimizer"] = dsreg_optimizer.state_dict()
+            if playwm_optimizer is not None:
+                extra["playwm_optimizer"] = playwm_optimizer.state_dict()
+                extra["playwm_critic_target"] = playwm_critic_target.state_dict()
             # Writes the cleanjepa.wm/v1 payload atomically, so a crash cannot truncate a resume point.
             save_world_model(
                 out / f"epoch_{epoch:02d}.pt", model, vars(args), action_stats, optimizer=optimizer, epoch=epoch,

@@ -120,8 +120,10 @@ from cleanjepa.masking import (
 from cleanjepa.models import (
     ACPredictor,
     ActionEmbedder,
+    ActionProposer,
     ARPredictor,
     FrozenDINOv2Encoder,
+    GoalValueCritic,
     IntentActionActor,
     JEPAWorldModel,
     LeWAM,
@@ -166,6 +168,7 @@ from cleanjepa.planners import (
     LeWAMPlanner,
     MPCPolicy,
     MPPISolver,
+    PlayWMPlanner,
     build_planner,
 )
 
@@ -321,9 +324,11 @@ __all__ = [
     # Models
     "ACPredictor",
     "ActionEmbedder",
+    "ActionProposer",
     "ARPredictor",
     "CrossModalPredictor",
     "FrozenDINOv2Encoder",
+    "GoalValueCritic",
     "IntentActionActor",
     "JEPAWorldModel",
     "LeWAM",
@@ -359,6 +364,7 @@ __all__ = [
     "LeWAMPlanner",
     "MPCPolicy",
     "MPPISolver",
+    "PlayWMPlanner",
     "build_planner",
     # Probes
     "AttentiveProbe",

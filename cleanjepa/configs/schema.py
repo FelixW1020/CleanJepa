@@ -267,6 +267,20 @@ class SplitJEPAConfig:
 
 
 @dataclass
+class PlayWMConfig:
+    """PlayWM steps-to-goal critic (GCIVL) and action proposer (AWR) on detached latents."""
+
+    enabled: bool = False
+    gamma: float = 0.99
+    tau: float = 0.5
+    ema: float = 0.005
+    beta: float = 10.0
+    hidden: int = 512
+    depth: int = 3
+    lr: float = 3e-4
+
+
+@dataclass
 class WorldModelConfig:
     """Top-level configuration of `recipes/train_wm.py`.
 
@@ -286,6 +300,7 @@ class WorldModelConfig:
     intact: IntactConfig = field(default_factory=IntactConfig)
     dsreg: DSRegConfig = field(default_factory=DSRegConfig)
     splitjepa: SplitJEPAConfig = field(default_factory=SplitJEPAConfig)
+    playwm: PlayWMConfig = field(default_factory=PlayWMConfig)
     sadl_weight: float = 0.0
     epochs: int = 10
     save_dir: str | None = None
