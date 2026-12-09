@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/logo.svg" width="104" height="104" alt="CleanJepa logo" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/logo-inverse.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/logo.svg" />
+    <img src="https://raw.githubusercontent.com/HappyFox001/CleanJepa/main/assets/logo.svg" width="104" height="104" alt="CleanJepa logo" />
+  </picture>
 </p>
 
 <h1 align="center">CleanJepa</h1>
