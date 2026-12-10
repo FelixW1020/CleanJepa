@@ -122,6 +122,7 @@ class SystemConfig:
     """Hardware, precision, compilation, and seeding configuration."""
 
     amp: str = "none"
+    fp8_recipe: str = "tensorwise"
     compile: bool = False
     seed: int = 0
     device: str = "auto"

@@ -91,7 +91,6 @@ from cleanjepa import (
 )
 from cleanjepa.configs import (
     TrainConfig,
-    config_mismatches,
     parse_config_cli,
     save_config,
     to_dict,
@@ -105,7 +104,6 @@ from cleanjepa.optim import (
 )
 from cleanjepa.training import (
     PRETRAIN_RESUME_FREE_KEYS,
-    WSD_COOLDOWN_FREE_KEYS,
     append_jsonl,
     call_regularizer,
     compute_wd,
@@ -121,6 +119,7 @@ from cleanjepa.training import (
     unwrap_model,
     update_ema,
     validate_pretrain_config,
+    validate_pretrain_resume,
     wrap_distributed,
 )
 
@@ -529,29 +528,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         resume_ckpt: dict[str, Any] | None = None
         if cfg.resume is not None:
             resume_ckpt = torch.load(cfg.resume, map_location=device)
-            if resume_ckpt.get("format") != CHECKPOINT_FORMAT:
-                raise SystemExit(
-                    f"--resume checkpoint format mismatch ({resume_ckpt.get('format')!r} vs "
-                    f"{CHECKPOINT_FORMAT!r})."
-                )
-            ignore_keys = (
-                RESUME_FREE_KEYS | WSD_COOLDOWN_FREE_KEYS
-                if is_wsd_cooldown
-                else RESUME_FREE_KEYS
+            start_epoch, global_step, wsd_cooldown_start_step = validate_pretrain_resume(
+                resume_ckpt,
+                cfg,
+                CHECKPOINT_FORMAT,
+                RESUME_FREE_KEYS,
+                is_wsd_cooldown=is_wsd_cooldown,
             )
-            mismatches = config_mismatches(resume_ckpt["config"], cfg, ignore=ignore_keys)
-            if mismatches:
-                details = ", ".join(
-                    f"{k}: {old!r} -> {new!r}" for k, (old, new) in mismatches.items()
-                )
-                raise SystemExit(
-                    f"--resume config mismatch ({details}); start a new run to change settings."
-                )
-            if is_wsd_cooldown and int(resume_ckpt["epoch"]) >= cfg.epochs:
-                raise SystemExit(
-                    f"WSD cooldown requires epochs ({cfg.epochs}) > checkpoint epoch "
-                    f"({resume_ckpt['epoch']})."
-                )
             raw_encoder.load_state_dict(resume_ckpt["encoder"])
             raw_predictor.load_state_dict(resume_ckpt["predictor"])
             if raw_projector is not None and "projector" in resume_ckpt:
@@ -560,14 +543,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 ema.target.load_state_dict(resume_ckpt["target"])
             if "mask_rng" in resume_ckpt:
                 mask_gen.set_state(resume_ckpt["mask_rng"].cpu())
-            start_epoch = int(resume_ckpt["epoch"]) + 1
-            global_step = int(resume_ckpt["global_step"])
-            if is_wsd_cooldown:
-                wsd_cooldown_start_step = int(
-                    resume_ckpt.get("wsd_cooldown_start_step", global_step)
-                )
 
         mp_dtype = amp_dtype if use_amp else None
+        use_fp8 = cfg.system.amp == "fp8"
         encoder = wrap_distributed(
             raw_encoder,
             device=device,
@@ -575,6 +553,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             strategy=strategy,
             mp_dtype=mp_dtype,
             grad_checkpointing=grad_checkpointing,
+            fp8=use_fp8,
+            fp8_recipe=cfg.system.fp8_recipe,
         )
         predictor = wrap_distributed(
             raw_predictor,
@@ -583,6 +563,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             strategy=strategy,
             mp_dtype=mp_dtype,
             grad_checkpointing=grad_checkpointing,
+            fp8=use_fp8,
+            fp8_recipe=cfg.system.fp8_recipe,
         )
         projector: nn.Module | None = None
         if raw_projector is not None:

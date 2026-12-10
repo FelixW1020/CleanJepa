@@ -10,20 +10,28 @@ from cleanjepa.systems.kernels import (
 )
 from cleanjepa.systems.rdmreg_kernel import fused_rdmreg_loss
 from cleanjepa.systems.scaling import (
+    FP8_RECIPES,
     apply_activation_checkpointing,
+    apply_fp8,
     apply_fsdp2,
     count_checkpointed_blocks,
+    default_fp8_module_filter,
     remove_activation_checkpointing,
+    strip_fp8_tensor,
 )
 
 __all__ = [
+    "FP8_RECIPES",
     "HAS_TRITON",
     "apply_activation_checkpointing",
+    "apply_fp8",
     "apply_fsdp2",
     "count_checkpointed_blocks",
+    "default_fp8_module_filter",
     "fused_apply_rope",
     "fused_apply_rope_qk",
     "fused_rdmreg_loss",
     "fused_sigreg_epps_pulley",
     "remove_activation_checkpointing",
+    "strip_fp8_tensor",
 ]

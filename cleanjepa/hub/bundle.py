@@ -76,11 +76,13 @@ def _plain_json(value: Any) -> Any:
 
 def _prepare_safetensors_state(model: nn.Module) -> dict[str, torch.Tensor]:
     """Extract a clean CPU contiguous state_dict safe for `safetensors.torch.save_file`."""
+    from cleanjepa.systems.scaling import strip_fp8_tensor
+
     state: dict[str, torch.Tensor] = {}
     seen_storage: set[int] = set()
     for raw_key, tensor in model.state_dict().items():
         key = _strip_wrapper_prefixes(raw_key)
-        cpu_tensor = tensor.detach().cpu().contiguous()
+        cpu_tensor = strip_fp8_tensor(tensor).detach().cpu().contiguous()
         # safetensors rejects aliased tensors sharing underlying storage; clone duplicates safely.
         ptr = cpu_tensor.untyped_storage().data_ptr()
         if ptr in seen_storage:

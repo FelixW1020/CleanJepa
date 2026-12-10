@@ -80,6 +80,16 @@ def validate_pretrain_config(cfg: Any) -> None:
         raise ValueError(f"data.batch_size must be >= 1, got {cfg.data.batch_size}")
     if cfg.optim.lr <= 0:
         raise ValueError(f"optim.lr must be > 0, got {cfg.optim.lr}")
+    if getattr(cfg.system, "amp", "none") not in ("none", "bf16", "fp16", "fp8"):
+        raise ValueError(
+            f"Unsupported system.amp {cfg.system.amp!r}; expected 'none', 'bf16', 'fp16', or 'fp8'."
+        )
+    fp8_recipe = getattr(cfg.system, "fp8_recipe", "tensorwise")
+    if fp8_recipe not in ("tensorwise", "rowwise", "rowwise_with_gw_hp"):
+        raise ValueError(
+            f"Unsupported system.fp8_recipe {fp8_recipe!r}; expected 'tensorwise', 'rowwise', "
+            "or 'rowwise_with_gw_hp'."
+        )
     if cfg.optim.optimizer not in ("adamw", "muon", "lars"):
         raise ValueError(
             f"Unsupported optimizer {cfg.optim.optimizer!r}; expected 'adamw', 'muon', or 'lars'."
@@ -101,6 +111,44 @@ def validate_pretrain_config(cfg: Any) -> None:
             raise ValueError("objective.extra.wsd_cooldown=true requires --resume <checkpoint>.")
     elif bool(cfg.objective.extra.get("wsd_cooldown", False)):
         raise ValueError("objective.extra.wsd_cooldown=true requires optim.schedule='wsd'.")
+
+
+def validate_pretrain_resume(
+    ckpt: Mapping[str, Any],
+    cfg: Any,
+    expected_format: str,
+    ignore_keys: set[str] | frozenset[str],
+    *,
+    is_wsd_cooldown: bool = False,
+    saved_config: Mapping[str, Any] | None = None,
+) -> tuple[int, int, int | None]:
+    """Validate a pretraining checkpoint before resuming and return `(start_epoch, global_step, wsd_start)`."""
+    from cleanjepa.configs import config_mismatches
+
+    if ckpt.get("format") != expected_format:
+        raise SystemExit(
+            f"--resume checkpoint format mismatch ({ckpt.get('format')!r} vs {expected_format!r})."
+        )
+    keys = ignore_keys | WSD_COOLDOWN_FREE_KEYS if is_wsd_cooldown else ignore_keys
+    # Checkpoints saved before `system.fp8_recipe` existed used the default `"tensorwise"`.
+    saved = dict(ckpt["config"] if saved_config is None else saved_config)
+    sys_cfg = dict(saved.get("system", {}))
+    sys_cfg.setdefault("fp8_recipe", "tensorwise")
+    saved["system"] = sys_cfg
+    mismatches = config_mismatches(saved, cfg, ignore=keys)
+    if mismatches:
+        details = ", ".join(f"{k}: {old!r} -> {new!r}" for k, (old, new) in mismatches.items())
+        raise SystemExit(
+            f"--resume config mismatch ({details}); start a new run to change settings."
+        )
+    if is_wsd_cooldown and int(ckpt["epoch"]) >= cfg.epochs:
+        raise SystemExit(
+            f"WSD cooldown requires epochs ({cfg.epochs}) > checkpoint epoch ({ckpt['epoch']})."
+        )
+    start_epoch = int(ckpt["epoch"]) + 1
+    global_step = int(ckpt["global_step"])
+    wsd_start = int(ckpt.get("wsd_cooldown_start_step", global_step)) if is_wsd_cooldown else None
+    return start_epoch, global_step, wsd_start
 
 
 def compute_wd(step: int, total_steps: int, optim: Any) -> float:
@@ -395,22 +443,23 @@ def resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, bool
     """Map an `--amp` choice to `(use_amp, amp_dtype, use_grad_scaler)` for `device`.
 
     Args:
-        amp: "none", "bf16", or "fp16". fp16 needs CUDA (for GradScaler) and falls back to bf16
-            elsewhere, with a printed note.
+        amp: "none", "bf16", "fp16", or "fp8". fp16 needs CUDA (for GradScaler) and falls back to
+            bf16 elsewhere, with a printed note. fp8 pairs `apply_fp8` with bf16 autocast for
+            non-FP8 ops (LayerNorm, attention); regularizers stay FP32 via `disable_autocast`.
         device: Training device.
 
     Returns:
         Whether autocast is enabled, its dtype, and whether a GradScaler is needed.
 
     Raises:
-        ValueError: `amp` is not one of "none", "bf16", "fp16". An unknown value must not silently
-            change the training numerics, so it is refused like an unknown checkpoint format.
+        ValueError: `amp` is not one of "none", "bf16", "fp16", "fp8". An unknown value must not
+            silently change the training numerics, so it is refused like an unknown checkpoint format.
     """
     if amp == "none":
         # The dtype is unused while autocast is disabled, but PyTorch 2.1 rejects anything other
         # than bfloat16 for CPU autocast even then.
         return False, torch.bfloat16, False
-    if amp == "bf16":
+    if amp in ("bf16", "fp8"):
         return True, torch.bfloat16, False
     if amp == "fp16":
         if device.type != "cuda":
@@ -420,13 +469,13 @@ def resolve_amp(amp: str, device: torch.device) -> tuple[bool, torch.dtype, bool
             )
             return True, torch.bfloat16, False
         return True, torch.float16, True
-    raise ValueError(f"Unsupported --amp {amp!r}; expected one of 'none', 'bf16', 'fp16'.")
+    raise ValueError(f"Unsupported --amp {amp!r}; expected one of 'none', 'bf16', 'fp16', 'fp8'.")
 
 
 def autocast_context(device: torch.device, amp: str) -> AbstractContextManager[Any]:
     """Return a PyTorch 2.1+ compatible autocast context for CPU/CUDA/MPS evaluation."""
-    if amp not in ("none", "bf16", "fp16"):
-        raise ValueError(f"Unknown amp={amp!r}; expected one of ('none', 'bf16', 'fp16')")
+    if amp not in ("none", "bf16", "fp16", "fp8"):
+        raise ValueError(f"Unknown amp={amp!r}; expected one of ('none', 'bf16', 'fp16', 'fp8')")
     if amp == "none" or device.type not in ("cuda", "cpu"):
         return nullcontext()
     # PyTorch 2.1 only allows bfloat16 for CPU autocast.
@@ -460,12 +509,14 @@ def full_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
     When `model` is sharded with FSDP2, every rank must call this function together because
     `DTensor.full_tensor()` is a collective operation.
     """
+    from cleanjepa.systems.scaling import strip_fp8_tensor
+
     unwrapped = unwrap_model(model)
     raw = unwrapped.state_dict()
     out: dict[str, torch.Tensor] = {}
     for key, value in raw.items():
         tensor = value.full_tensor() if hasattr(value, "full_tensor") else value
-        out[key] = tensor.detach().cpu()
+        out[key] = strip_fp8_tensor(tensor).detach().cpu()
     return out
 
 
@@ -516,8 +567,10 @@ def wrap_distributed(
     mp_dtype: torch.dtype | None = None,
     grad_checkpointing: bool = False,
     find_unused_parameters: bool = False,
+    fp8: bool = False,
+    fp8_recipe: str = "tensorwise",
 ) -> nn.Module:
-    """Move `model` to `device`, apply optional activation checkpointing, and wrap DDP or FSDP2.
+    """Move `model` to `device`, apply optional checkpointing / FP8, and wrap DDP or FSDP2.
 
     Args:
         model: Unwrapped PyTorch module.
@@ -527,6 +580,8 @@ def wrap_distributed(
         mp_dtype: Optional mixed-precision compute dtype for FSDP2 (`torch.bfloat16`, etc.).
         grad_checkpointing: Apply `apply_activation_checkpointing` to Transformer blocks first.
         find_unused_parameters: Passed to `DistributedDataParallel` when `strategy == "ddp"`.
+        fp8: Convert eligible `nn.Linear` layers with `apply_fp8` (requires optional `torchao`).
+        fp8_recipe: `torchao.float8` scaling recipe when `fp8=True`.
 
     Returns:
         The prepared (and optionally distributed-wrapped) module.
@@ -541,6 +596,10 @@ def wrap_distributed(
         from cleanjepa.systems.scaling import apply_activation_checkpointing
 
         apply_activation_checkpointing(model)
+    if fp8:
+        from cleanjepa.systems.scaling import apply_fp8
+
+        apply_fp8(model, recipe=fp8_recipe)
 
     if not distributed:
         return model

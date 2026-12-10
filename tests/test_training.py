@@ -92,6 +92,8 @@ def test_resolve_amp_documented_modes_on_cpu_and_cuda():
     assert resolve_amp("none", cuda) == (False, torch.bfloat16, False)
     assert resolve_amp("bf16", cpu) == (True, torch.bfloat16, False)
     assert resolve_amp("bf16", cuda) == (True, torch.bfloat16, False)
+    assert resolve_amp("fp8", cpu) == (True, torch.bfloat16, False)
+    assert resolve_amp("fp8", cuda) == (True, torch.bfloat16, False)
     assert resolve_amp("fp16", cuda) == (True, torch.float16, True)
 
 
@@ -104,10 +106,10 @@ def test_resolve_amp_fp16_falls_back_to_bf16_off_cuda(device_type, capsys):
     assert f"falling back to bf16 on {device_type}" in note
 
 
-@pytest.mark.parametrize("amp", ["auto", "float16", "fp8", ""])
+@pytest.mark.parametrize("amp", ["auto", "float16", "fp4", ""])
 def test_resolve_amp_rejects_unknown_modes(amp):
     for device in (torch.device("cpu"), torch.device("cuda")):
-        with pytest.raises(ValueError, match="none.*bf16.*fp16"):
+        with pytest.raises(ValueError, match="none.*bf16.*fp16.*fp8"):
             resolve_amp(amp, device)
 
 

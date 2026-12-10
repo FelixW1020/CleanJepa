@@ -43,6 +43,9 @@ wm = [
 kernels = [
     "triton>=2.1",
 ]
+fp8 = [
+    "torchao>=0.7",
+]
 logging = [
     "wandb>=0.16",
 ]

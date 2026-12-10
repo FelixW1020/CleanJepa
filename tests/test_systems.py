@@ -624,3 +624,95 @@ def test_fused_rope_triton_cuda_forward_and_backward_equivalence(
     (y_tri * w_q).sum().backward()
     assert x_ref.grad is not None and x_tri.grad is not None
     assert torch.allclose(x_tri.grad, x_ref.grad, atol=atol, rtol=rtol)
+
+
+def test_default_fp8_module_filter_and_recipe_validation():
+    from cleanjepa.systems import FP8_RECIPES, apply_fp8, default_fp8_module_filter
+
+    # Aligned Transformer linear layers pass; non-divisible dims, non-Linears, and boundary heads skip.
+    assert default_fp8_module_filter(torch.nn.Linear(32, 64), "blocks.0.mlp.0") is True
+    assert default_fp8_module_filter(torch.nn.Linear(30, 64), "blocks.0.mlp.0") is False
+    assert default_fp8_module_filter(torch.nn.Linear(32, 10), "blocks.0.mlp.0") is False
+    assert default_fp8_module_filter(torch.nn.LayerNorm(32), "blocks.0.norm1") is False
+    assert default_fp8_module_filter(torch.nn.Linear(32, 64), "head") is False
+    assert default_fp8_module_filter(torch.nn.Linear(32, 64), "encoder.patch_embed") is False
+    assert default_fp8_module_filter(torch.nn.Linear(32, 64), "pred_head") is False
+
+    assert "tensorwise" in FP8_RECIPES and "rowwise" in FP8_RECIPES
+    with pytest.raises(ValueError, match="Unsupported FP8 recipe"):
+        apply_fp8(torch.nn.Linear(32, 32), recipe="bogus")
+
+
+def test_apply_fp8_missing_torchao_and_mock_conversion_with_clean_export(monkeypatch, tmp_path):
+    from cleanjepa import RDMReg, SIGReg, from_pretrained, save_pretrained
+    from cleanjepa.configs import TrainConfig
+    from cleanjepa.systems import apply_fp8, default_fp8_module_filter
+    from cleanjepa.systems import scaling as scaling_mod
+    from cleanjepa.training import full_state_dict, resolve_amp, validate_pretrain_config
+
+    # Config validation + resolve_amp("fp8") uses BF16 autocast with no GradScaler.
+    cfg = TrainConfig()
+    cfg.system.amp = "fp8"
+    cfg.system.fp8_recipe = "rowwise"
+    validate_pretrain_config(cfg)
+    assert resolve_amp("fp8", torch.device("cpu")) == (True, torch.bfloat16, False)
+    cfg.system.fp8_recipe = "unknown"
+    with pytest.raises(ValueError, match="fp8_recipe"):
+        validate_pretrain_config(cfg)
+
+    # Regularizers stay strictly FP32 under FP8's BF16 autocast.
+    emb = torch.randn(8, 32, dtype=torch.bfloat16)
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16, enabled=True):
+        sig_loss = SIGReg(num_proj=16)(emb)
+        rdm_loss, _ = RDMReg(num_proj=16)(emb)
+    assert sig_loss.dtype == torch.float32 and rdm_loss.dtype == torch.float32
+
+    # Missing torchao raises an actionable ImportError.
+    def _raise_missing():
+        raise ImportError(
+            "apply_fp8 requires optional dependency 'torchao'. "
+            "Install it with `pip install torchao` (or `pip install cleanjepa[fp8]`)."
+        )
+
+    monkeypatch.setattr(scaling_mod, "_resolve_torchao_fp8", _raise_missing)
+    with pytest.raises(ImportError, match="pip install torchao"):
+        apply_fp8(ViTEncoder(img_size=16, patch_size=8, embed_dim=32, depth=1, heads=4))
+
+    # Mock torchao FP8 conversion + tensor subclass to verify checkpoints strip FP8 subclasses.
+    class _FakeFP8Tensor(torch.Tensor):
+        @staticmethod
+        def __new__(cls, data: torch.Tensor):
+            return torch.Tensor._make_subclass(cls, data.detach().clone(), require_grad=data.requires_grad)
+
+        def dequantize(self) -> torch.Tensor:
+            return torch.Tensor(self.as_subclass(torch.Tensor).detach().clone())
+
+    class _FakeFP8Config:
+        def __init__(self, recipe: str = "tensorwise"):
+            self.recipe = recipe
+
+        @classmethod
+        def from_recipe_name(cls, recipe: str) -> _FakeFP8Config:
+            return cls(recipe)
+
+    converted_fqns: list[str] = []
+
+    def _fake_convert(module, *, config, module_filter_fn):
+        assert isinstance(config, _FakeFP8Config) and config.recipe == "rowwise"
+        for fqn, sub in module.named_modules():
+            if module_filter_fn(sub, fqn):
+                converted_fqns.append(fqn)
+                sub.weight = torch.nn.Parameter(_FakeFP8Tensor(sub.weight.data))
+
+    monkeypatch.setattr(scaling_mod, "_resolve_torchao_fp8", lambda: (_FakeFP8Config, _fake_convert))
+    enc = ViTEncoder(img_size=16, patch_size=8, embed_dim=32, depth=1, heads=4)
+    apply_fp8(enc, recipe="rowwise", module_filter_fn=default_fp8_module_filter)
+    assert converted_fqns and all("patch_embed" not in name for name in converted_fqns)
+
+    # full_state_dict and save_pretrained must emit plain torch.Tensor weights (no subclass leak).
+    plain_sd = full_state_dict(enc)
+    assert all(type(v) is torch.Tensor for v in plain_sd.values())
+    save_pretrained(enc, tmp_path / "fp8_bundle")
+    reloaded = from_pretrained(tmp_path / "fp8_bundle")
+    assert all(type(v) is torch.Tensor for v in reloaded.state_dict().values())
+    assert all(torch.equal(plain_sd[k], reloaded.state_dict()[k]) for k in plain_sd)
