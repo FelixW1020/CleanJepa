@@ -32,6 +32,8 @@ import torch
 from cleanjepa.models import (
     ActionProposer,
     GoalValueCritic,
+    HierarchicalLevel,
+    HJEPAWorldModel,
     IntentActionActor,
     JEPAWorldModel,
     LeWAM,
@@ -43,7 +45,11 @@ from cleanjepa.regularizers import DSReg
 CHECKPOINT_FORMAT = "cleanjepa.wm/v1"
 _KNOWN_FORMATS = {CHECKPOINT_FORMAT}
 # The state_dict key whose input width is the action dimension, per architecture.
-_ACTION_KEY = {"jepa": "action_encoder.net.0.weight", "lewam": "action_proj.weight"}
+_ACTION_KEY = {
+    "jepa": "action_encoder.net.0.weight",
+    "lewam": "action_proj.weight",
+    "hjepa": "level1.action_encoder.net.0.weight",
+}
 # Arguments build_world_model indexes, per architecture.
 _REQUIRED_ARGS = {
     "jepa": ("embed_dim", "history_size", "rep", "head", "pred_depth", "pred_heads"),
@@ -51,6 +57,10 @@ _REQUIRED_ARGS = {
         "embed_dim", "enc_depth", "enc_heads", "frameskip", "z_dim", "proj_hidden", "d_model", "n_heads", "depth",
         "dropout", "n_flow_steps", "num_actions_pred", "num_states_pred", "history_size", "goal_type",
         "action_head", "state_head", "flow_alpha_act", "flow_alpha_state",
+    ),
+    "hjepa": (
+        "embed_dim", "history_size", "head", "pred_depth", "pred_heads", "num_levels", "strides", "windows",
+        "upper_embed_dim", "upper_action_dim", "upper_encoder", "upper_pred_depth", "upper_pred_heads",
     ),
 }  # fmt: skip
 
@@ -78,7 +88,7 @@ def check_format(payload: dict) -> None:
 
 def build_world_model(
     cfg: dict, action_dim: int, device: torch.device | str = "cpu"
-) -> JEPAWorldModel | LeWAM:
+) -> JEPAWorldModel | LeWAM | HJEPAWorldModel:
     """Build an untrained world model with the architecture that a training config describes.
 
     Args:
@@ -91,7 +101,8 @@ def build_world_model(
         JEPAWorldModel or LeWAM (per `cfg["arch"]`) in train mode.
     """
     img_size, patch_size = cfg.get("img_size", 224), cfg.get("patch_size", 14)
-    if arch_of(cfg) == "lewam":
+    arch = arch_of(cfg)
+    if arch == "lewam":
         encoder = ViTEncoder(
             img_size=img_size, patch_size=patch_size, embed_dim=cfg["embed_dim"], depth=cfg["enc_depth"],
             heads=cfg["enc_heads"],
@@ -104,6 +115,57 @@ def build_world_model(
             action_head=cfg["action_head"], state_head=cfg["state_head"], flow_alpha_act=cfg["flow_alpha_act"],
             flow_alpha_state=cfg["flow_alpha_state"],
         ).to(device)  # fmt: skip
+    if arch == "hjepa":
+        encoder = build_encoder({**cfg, "img_size": img_size, "patch_size": patch_size})
+        state_dim = cfg.get("state_dim", cfg["embed_dim"])
+        level1 = JEPAWorldModel(
+            encoder=encoder,
+            action_dim=action_dim,
+            embed_dim=state_dim,
+            history_size=cfg["history_size"],
+            representation="cls",
+            head_mode=cfg["head"],
+            relu_out=(cfg.get("reg") == "rdmreg"),
+            predictor_depth=cfg["pred_depth"],
+            predictor_heads=cfg["pred_heads"],
+            predictor_dim_head=int(cfg.get("pred_dim_head", 64)),
+            predictor_mlp_dim=cfg.get("pred_mlp_dim", 2048),
+            projector_hidden_dim=cfg.get("projector_hidden", 2048),
+            projector_act=cfg.get("projector_act", "gelu"),
+        )
+        n_upper = int(cfg["num_levels"]) - 1
+        strides = list(cfg["strides"])
+        windows = list(cfg["windows"])
+        upper_levels: list[HierarchicalLevel] = []
+        prev_dim = state_dim
+        for idx in range(n_upper):
+            upper_dim = int(cfg["upper_embed_dim"])
+            upper_levels.append(
+                HierarchicalLevel(
+                    input_dim=prev_dim,
+                    embed_dim=upper_dim,
+                    action_dim=int(cfg["upper_action_dim"]),
+                    temporal_stride=int(strides[idx]),
+                    temporal_window_size=int(windows[idx]),
+                    history_size=int(cfg.get("upper_history_size", cfg["history_size"])),
+                    encoder_type=str(cfg["upper_encoder"]),
+                    encoder_hidden_dim=int(cfg.get("upper_encoder_hidden", 384)),
+                    encoder_final_ln=bool(cfg.get("upper_encoder_final_ln", False)),
+                    predictor_depth=int(cfg["upper_pred_depth"]),
+                    predictor_heads=int(cfg["upper_pred_heads"]),
+                    predictor_dim_head=int(cfg.get("pred_dim_head", 64)),
+                    predictor_mlp_dim=int(cfg.get("upper_pred_mlp_dim", 2048)),
+                    projector_hidden_dim=int(cfg.get("projector_hidden", 2048)),
+                    projector_act=cfg.get("projector_act", "gelu"),
+                    head_mode=cfg["head"],
+                    action_encoder_dim=int(cfg.get("action_encoder_dim", 64)),
+                    action_encoder_heads=int(cfg.get("action_encoder_heads", 2)),
+                    action_encoder_layers=int(cfg.get("action_encoder_layers", 1)),
+                    action_queue_size=int(cfg.get("action_queue_size", 4000)),
+                )
+            )
+            prev_dim = upper_dim
+        return HJEPAWorldModel(level1, upper_levels).to(device)
     encoder = build_encoder({**cfg, "img_size": img_size, "patch_size": patch_size})
     state_dim = cfg.get("state_dim", cfg["embed_dim"])
     intent_actor = None
@@ -172,7 +234,7 @@ def resolve_config(payload: dict) -> dict:
 
 def load_world_model(
     path: str | Path, device: torch.device | str = "cpu"
-) -> tuple[JEPAWorldModel | LeWAM, dict, dict[str, torch.Tensor] | None]:
+) -> tuple[JEPAWorldModel | LeWAM | HJEPAWorldModel, dict, dict[str, torch.Tensor] | None]:
     """Rebuild a trained model from a `recipes/train_wm.py` or `recipes/train_lewam.py` checkpoint.
 
     Args:
@@ -233,7 +295,7 @@ def save_world_model(
         cfg["patch_size"] = encoder.patch_size
     arch = arch_of(cfg)
     required = _REQUIRED_ARGS[arch]
-    if arch == "jepa" and cfg.get("encoder", "vit") == "vit":
+    if arch in ("jepa", "hjepa") and cfg.get("encoder", "vit") == "vit":
         required += ("enc_depth", "enc_heads")
     missing = [key for key in required if key not in cfg]
     if missing:

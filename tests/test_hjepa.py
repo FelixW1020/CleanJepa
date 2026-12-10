@@ -1,0 +1,425 @@
+"""Known-answer, checkpoint, training/resume, and hierarchical planning tests for H-JEPA."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+import torch
+from helpers import _load_recipe, _NormalizedDataset, _placeholder_data
+
+from cleanjepa import (
+    HierarchicalLevel,
+    HierarchicalPlanner,
+    HJEPAWorldModel,
+    JEPAWorldModel,
+    LatentMLPEncoder,
+    SequenceActionEncoder,
+    SIGReg,
+    ViTEncoder,
+    build_planner,
+    decreasing_horizon_schedule,
+    from_pretrained,
+    hierarchical_horizon_schedules,
+    hjepa_level_losses,
+)
+from cleanjepa.checkpoint import load_world_model, save_world_model
+from cleanjepa.training import export_pretrained_bundle
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _tiny_hjepa(
+    num_levels: int = 2,
+    strides: tuple[int, ...] = (2,),
+    windows: tuple[int, ...] = (1,),
+    encoder_type: str = "latent_mlp",
+    embed_dim: int = 16,
+    upper_embed_dim: int = 16,
+    action_dim: int = 2,
+    upper_action_dim: int = 4,
+    history_size: int = 3,
+    queue_size: int = 32,
+) -> HJEPAWorldModel:
+    torch.manual_seed(0)
+    enc = ViTEncoder(img_size=16, patch_size=4, embed_dim=embed_dim, depth=1, heads=4)
+    level1 = JEPAWorldModel(
+        enc,
+        action_dim=action_dim,
+        embed_dim=embed_dim,
+        history_size=history_size,
+        representation="cls",
+        head_mode="direct",
+        predictor_depth=1,
+        predictor_heads=4,
+        predictor_dim_head=8,
+        predictor_mlp_dim=32,
+        projector_hidden_dim=32,
+    )
+    uppers: list[HierarchicalLevel] = []
+    prev_dim = embed_dim
+    for idx in range(num_levels - 1):
+        uppers.append(
+            HierarchicalLevel(
+                input_dim=prev_dim,
+                embed_dim=upper_embed_dim,
+                action_dim=upper_action_dim,
+                temporal_stride=strides[idx],
+                temporal_window_size=windows[idx],
+                history_size=history_size,
+                encoder_type=encoder_type,
+                encoder_hidden_dim=32,
+                predictor_depth=1,
+                predictor_heads=4,
+                predictor_dim_head=8,
+                predictor_mlp_dim=32,
+                projector_hidden_dim=32,
+                action_encoder_dim=16,
+                action_encoder_heads=2,
+                action_encoder_layers=1,
+                action_queue_size=queue_size,
+            )
+        )
+        prev_dim = upper_embed_dim
+    return HJEPAWorldModel(level1, uppers)
+
+
+def test_required_level1_steps_and_horizon_schedules_known_answers():
+    # 2 levels: H=3, R=1 -> L2=4; stride=2, window=1 -> L1 = (4 - 1) * 2 + 1 = 7.
+    m2 = _tiny_hjepa(num_levels=2, strides=(2,), windows=(1,), history_size=3)
+    assert m2.required_level1_steps(rollout_steps=1) == 7
+    assert m2.required_level1_steps(rollout_steps=2) == (5 - 1) * 2 + 1
+
+    # 3 levels: H=3, R=1 -> L3=4 -> L2=7 -> L1=13.
+    m3 = _tiny_hjepa(num_levels=3, strides=(2, 2), windows=(1, 1), history_size=3)
+    assert m3.required_level1_steps(rollout_steps=1) == 13
+
+    # With window=3, stride=3, L2=4 -> L1 = (4 - 1) * 3 + 3 = 12 (matches H-JEPA ARCHITECTURE.md).
+    mw = _tiny_hjepa(num_levels=2, strides=(3,), windows=(3,), history_size=3)
+    assert mw.required_level1_steps(rollout_steps=1) == 12
+
+    # Known-answer decreasing horizon schedules (exact match to H-JEPA / stable-worldmodel).
+    assert decreasing_horizon_schedule(6, 3) == [3, 3, 2, 2, 1, 1]
+    assert decreasing_horizon_schedule(5, 3) == [3, 2, 2, 1, 1]
+    assert decreasing_horizon_schedule(3, 5) == [5, 3, 1]
+    assert decreasing_horizon_schedule(1, 5) == [5]
+
+    # Recursive 3-level schedule: L3 decays first; L2 holds pre_decay until L3 hits 1, then decays.
+    sched = hierarchical_horizon_schedules(
+        eval_budget=12,
+        replanning_interval=2,
+        level_horizons=[4, 2, 3],
+        pre_decay_horizons=[2, 2],
+    )
+    assert sched[3] == [3, 3, 2, 2, 1, 1]  # tail_start = 4
+    assert sched[2] == [2, 2, 2, 2, 2, 1]  # tail of length 2 from horizon 2 -> [2, 1], tail_start = 5
+    assert sched[1] == [2, 2, 2, 2, 2, 4]  # tail of length 1 from horizon 4 -> [4]
+
+
+def test_chunk_states_and_actions_exact_alignment_and_padding():
+    lvl = HierarchicalLevel(
+        input_dim=4,
+        embed_dim=4,
+        action_dim=2,
+        temporal_stride=2,
+        temporal_window_size=3,
+        history_size=2,
+        predictor_depth=1,
+        predictor_heads=2,
+        predictor_dim_head=4,
+        predictor_mlp_dim=8,
+        projector_hidden_dim=8,
+        action_encoder_dim=8,
+        action_encoder_heads=2,
+    )
+    # 7 lower steps valued 0..6: starts for (stride=2, window=3) are [0, 2, 4].
+    states = torch.arange(7, dtype=torch.float32).reshape(1, 7, 1).expand(1, 7, 4)
+    chunks = lvl.chunk_states(states)
+    assert chunks.shape == (1, 3, 3, 4)
+    assert chunks[0, :, :, 0].tolist() == [[0.0, 1.0, 2.0], [2.0, 3.0, 4.0], [4.0, 5.0, 6.0]]
+
+    # Action chunk t aligns with the last state of state chunk t: starts [2, 4, 6], stride=2.
+    # Chunk 0 -> [2, 3], Chunk 1 -> [4, 5], Chunk 2 -> [6, PAD(0)].
+    actions = torch.arange(1, 8, dtype=torch.float32).reshape(1, 7, 1).expand(1, 7, 4)
+    act_chunks, mask = lvl.chunk_actions(actions, num_chunks=3)
+    assert act_chunks.shape == (1, 3, 2, 4)
+    assert act_chunks[0, :, :, 0].tolist() == [[3.0, 4.0], [5.0, 6.0], [7.0, 0.0]]
+    assert mask[0].tolist() == [[False, False], [False, False], [False, True]]
+
+
+def test_sparse_level1_encode_matches_dense_bit_for_bit():
+    # 3 levels with stride=2, window=1 -> L1=13, so crops discard several Level-1 frames.
+    model = _tiny_hjepa(num_levels=3, strides=(2, 2), windows=(1, 1), history_size=2)
+    model.eval()
+    torch.manual_seed(7)
+    pixels = torch.randn(2, model.required_level1_steps(1) + 2, 3, 16, 16)
+    actions = torch.randn(2, pixels.size(1), 2)
+    fixed = {1: 1, 2: 1, 3: 0}
+
+    dense = model.encode_hierarchical(pixels, actions, sparse_level1_encode=False, crop_starts=fixed)
+    sparse = model.encode_hierarchical(pixels, actions, sparse_level1_encode=True, crop_starts=fixed)
+    for lvl in (1, 2, 3):
+        assert torch.allclose(dense[lvl]["emb"], sparse[lvl]["emb"], atol=1e-6)
+        assert torch.allclose(dense[lvl]["act_emb"], sparse[lvl]["act_emb"], atol=1e-6)
+
+
+def test_end_to_end_gradients_hwm_and_action_queue():
+    # H-JEPA: upper-level loss must backprop through lower-level visual encoder and upper action encoder.
+    model = _tiny_hjepa(num_levels=2, strides=(2,), windows=(1,), queue_size=6)
+    pixels = torch.randn(4, model.required_level1_steps(1), 3, 16, 16)
+    actions = torch.randn(4, pixels.size(1), 2)
+    encoded = model.encode_hierarchical(pixels, actions, rollout_steps=1)
+
+    # Check queue ring-buffer cap (4 samples inserted, then 4 more -> capped at 6).
+    assert model.upper_levels[0].get_latent_action_queue().shape == (4, 4)
+    model.encode_hierarchical(pixels, actions, rollout_steps=1)
+    assert model.upper_levels[0].get_latent_action_queue().shape == (6, 4)
+
+    loss, stats = hjepa_level_losses(
+        model,
+        encoded,
+        rollout_steps=1,
+        reg_fns={1: SIGReg(num_proj=16), 2: SIGReg(num_proj=16)},
+        reg_weights={1: 0.09, 2: 0.09},
+    )
+    assert loss.dtype == torch.float32 and math.isfinite(loss.item())
+    assert {"pred_loss_l1", "pred_loss_l2", "reg_loss_l1", "reg_loss_l2"} <= set(stats)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-2)
+    loss.backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.level1.encoder.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.upper_levels[0].encoder.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.upper_levels[0].predictor.parameters())
+    # Step 2: after AdaLN-Zero gates open on step 1, upper action_encoder also receives gradients.
+    opt.step()
+    opt.zero_grad(set_to_none=True)
+    enc2 = model.encode_hierarchical(pixels, actions, rollout_steps=1)
+    loss2, _ = hjepa_level_losses(model, enc2, rollout_steps=1)
+    loss2.backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.upper_levels[0].action_encoder.parameters())
+
+    # HWM baseline: identity upper encoder, no upper SIGReg.
+    hwm = _tiny_hjepa(num_levels=2, encoder_type="identity")
+    assert isinstance(hwm.upper_levels[0].encoder, torch.nn.Identity)
+    px_r2 = torch.randn(4, hwm.required_level1_steps(2), 3, 16, 16)
+    act_r2 = torch.randn(4, px_r2.size(1), 2)
+    enc_hwm = hwm.encode_hierarchical(px_r2, act_r2, rollout_steps=2)
+    loss_hwm, stats_hwm = hjepa_level_losses(
+        hwm, enc_hwm, rollout_steps=2, reg_fns={1: SIGReg(num_proj=16), 2: None}, reg_weights={1: 0.09, 2: 0.0}
+    )
+    assert "rollout_loss_l1" in stats_hwm and "rollout_loss_l2" in stats_hwm
+    assert "reg_loss_l2" not in stats_hwm and math.isfinite(loss_hwm.item())
+
+
+def test_hjepa_checkpoint_v1_and_v2_round_trip_with_dynamic_queue(tmp_path):
+    model = _tiny_hjepa(num_levels=2, strides=(2,), windows=(1,), queue_size=16)
+    pixels = torch.randn(3, model.required_level1_steps(1), 3, 16, 16)
+    actions = torch.randn(3, pixels.size(1), 2)
+    # Populate latent_action_queue to shape (3, 4) — smaller than queue_size=16!
+    model.encode_hierarchical(pixels, actions)
+    assert model.upper_levels[0].latent_action_queue.shape == (3, 4)
+
+    args = {
+        "arch": "hjepa", "encoder": "vit", "img_size": 16, "patch_size": 4, "embed_dim": 16,
+        "enc_depth": 1, "enc_heads": 4, "history_size": 3, "head": "direct", "pred_depth": 1,
+        "pred_heads": 4, "pred_dim_head": 8, "pred_mlp_dim": 32, "projector_hidden": 32, "num_levels": 2, "strides": [2],
+        "windows": [1], "upper_embed_dim": 16, "upper_action_dim": 4, "upper_history_size": 3,
+        "upper_encoder": "latent_mlp", "upper_encoder_hidden": 32, "upper_pred_depth": 1,
+        "upper_pred_heads": 4, "upper_pred_mlp_dim": 32, "action_encoder_dim": 16,
+        "action_encoder_heads": 2, "action_encoder_layers": 1, "action_queue_size": 16,
+        "reg": "sigreg", "frameskip": 1,
+    }  # fmt: skip
+    stats = {"mean": torch.zeros(2), "std": torch.ones(2)}
+    path = tmp_path / "hjepa.pt"
+    save_world_model(path, model, args, stats)
+    loaded, _, saved = load_world_model(path)
+    assert isinstance(loaded, HJEPAWorldModel) and loaded.num_levels == 2
+    assert saved is not None and torch.equal(saved["std"], stats["std"])
+    assert loaded.upper_levels[0].latent_action_queue.shape == (3, 4)
+    assert all(torch.equal(v, loaded.state_dict()[k]) for k, v in model.state_dict().items())
+
+    run = tmp_path / "run"
+    run.mkdir()
+    export_pretrained_bundle(model, run, args, kind="world_model", subdir="pretrained")
+    reloaded, bundle = from_pretrained(run / "pretrained", return_config=True)
+    assert isinstance(reloaded, HJEPAWorldModel) and bundle["kind"] == "world_model"
+    assert reloaded.upper_levels[0].latent_action_queue.shape == (3, 4)
+    assert all(torch.equal(v, reloaded.state_dict()[k]) for k, v in model.state_dict().items())
+
+
+def test_hierarchical_planner_and_cost_ladder_and_action_cost():
+    model = _tiny_hjepa(num_levels=3, strides=(2, 2), windows=(1, 1), history_size=2, queue_size=16)
+    # Populate queues so queue-based initialization and 2%-98% quantile clipping are exercised.
+    px_train = torch.randn(6, model.required_level1_steps(1), 3, 16, 16)
+    act_train = torch.randn(6, px_train.size(1), 2)
+    model.encode_hierarchical(px_train, act_train)
+
+    init_px = torch.randn(2, 1, 3, 16, 16)
+    goal_px = torch.randn(2, 1, 3, 16, 16)
+
+    # 3-level hierarchical planning with cross-level action cost and decreasing schedule.
+    planner = HierarchicalPlanner(
+        model,
+        horizon=2,
+        upper_horizon=2,
+        num_samples=4,
+        n_steps=4,
+        action_cost_weight=0.2,
+        predictor_context="train",
+        receding_horizon=1,
+        action_block=1,
+        seed=0,
+    )
+    act = planner.plan(init_px, goal_px, action_dim=2, steps_taken=0, eval_budget=6)
+    assert act.shape == (2, 2, 2) and torch.isfinite(act).all()
+    # Late in the budget, upper levels reach horizon 1 and are skipped cleanly.
+    act_late = planner.plan(init_px, goal_px, action_dim=2, steps_taken=5, eval_budget=6)
+    assert act_late.shape == (2, 1, 2) and torch.isfinite(act_late).all()
+
+    # Cost-ladder mode (Level-1 planning scored in Level-3 latent space via dense projection).
+    ladder = build_planner("hjepa", model, horizon=2, num_samples=4, n_steps=3, cost_level=3, seed=0)
+    act_ladder = ladder.plan(init_px, goal_px, action_dim=2)
+    assert act_ladder.shape == (2, 2, 2) and torch.isfinite(act_ladder).all()
+
+    # Model requires_grad flags must be restored after planning.
+    assert all(p.requires_grad for p in model.parameters())
+
+
+def test_train_hjepa_config_end_to_end_exact_resume_and_eval_plan(monkeypatch, tmp_path):
+    train_hjepa = _load_recipe("train_hjepa")
+    eval_plan = _load_recipe("eval_plan")
+    monkeypatch.setattr(train_hjepa, "HDF5TrajectoryDataset", _NormalizedDataset)
+
+    # Verify the shipped YAML preset parses cleanly.
+    cfg_args = train_hjepa.parse_args(["--config", str(REPO_ROOT / "configs" / "hjepa_l2.yaml"), "--data", "x.h5"])
+    assert (cfg_args.arch, cfg_args.num_levels, cfg_args.strides, cfg_args.windows) == ("hjepa", 2, [2], [1])
+    assert (cfg_args.lr, cfg_args.upper_lr, cfg_args.upper_encoder) == (5e-5, 1e-5, "latent_mlp")
+
+    data = _placeholder_data(tmp_path)
+    common = [
+        "--data", data, "--preset", "toy", "--embed-dim", "16", "--enc-depth", "1", "--enc-heads", "4",
+        "--pred-depth", "1", "--pred-heads", "4", "--pred-mlp-dim", "32", "--projector-hidden", "32",
+        "--upper-embed-dim", "16", "--upper-encoder-hidden", "32", "--upper-pred-depth", "1",
+        "--upper-pred-heads", "4", "--upper-pred-mlp-dim", "32", "--action-encoder-dim", "16",
+        "--batch-size", "4", "--num-workers", "0", "--epochs", "2", "--seed", "0", "--grad-clip-per-level",
+    ]  # fmt: skip
+
+    full_dir = tmp_path / "full"
+    train_hjepa.main([*common, "--save-dir", str(full_dir)])
+    rows = [json.loads(line) for line in (full_dir / "metrics.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 and all(math.isfinite(r["loss"]) and "val_pred_loss_l2" in r for r in rows)
+
+    # Exact resume from epoch 1 must reproduce epoch 2 weights bit-for-bit.
+    resumed_dir = tmp_path / "resumed"
+    train_hjepa.main([*common, "--resume", str(full_dir / "epoch_01.pt"), "--save-dir", str(resumed_dir)])
+    full_sd = torch.load(full_dir / "epoch_02.pt", map_location="cpu")["model"]
+    resumed_sd = torch.load(resumed_dir / "epoch_02.pt", map_location="cpu")["model"]
+    assert all(torch.equal(full_sd[k], resumed_sd[k]) for k in full_sd)
+
+    # Changing an experiment setting on resume must be refused.
+    with pytest.raises(SystemExit, match="upper_lr"):
+        train_hjepa.main(
+            [*common, "--upper-lr", "0.005", "--resume", str(full_dir / "epoch_01.pt"), "--save-dir", str(tmp_path / "bad")]
+        )
+
+    # Exported cleanjepa/v2 bundle reloads bit-identically via from_pretrained.
+    reloaded, bundle = from_pretrained(full_dir / "pretrained", return_config=True)
+    assert isinstance(reloaded, HJEPAWorldModel) and bundle["kind"] == "world_model"
+    assert all(torch.equal(full_sd[k], reloaded.state_dict()[k]) for k in full_sd)
+
+    # Closed-loop planning evaluation through eval_plan.py with --planner hjepa on toy world.
+    out = tmp_path / "plan.json"
+    eval_plan.main(
+        ["--env", "toy", "--ckpt", str(full_dir / "epoch_02.pt"), "--planner", "hjepa",
+         "--num-eval", "2", "--horizon", "2", "--upper-horizon", "2", "--budget", "4",
+         "--num-samples", "4", "--n-steps", "2", "--device", "cpu", "--out", str(out)]
+    )  # fmt: skip
+    result = json.loads(out.read_text())
+    assert result["metrics"]["success_rate"] >= 0.0
+    assert result["config"]["planner"] == "hjepa"
+
+
+def test_latent_mlp_and_sequence_action_encoder_shapes_and_validation():
+    mlp = LatentMLPEncoder(16, hidden_dim=32, output_dim=8, final_ln=True)
+    assert mlp(torch.randn(2, 5, 16)).shape == (2, 5, 8)
+
+    seq = SequenceActionEncoder(input_dim=16, output_dim=4, d_model=16, nhead=2, max_chunk=4)
+    x = torch.randn(2, 3, 4, 16)
+    mask = torch.zeros(2, 3, 4, dtype=torch.bool)
+    mask[:, -1, -1] = True
+    assert seq(x, padding_mask=mask).shape == (2, 3, 4)
+    with pytest.raises(ValueError, match="exceeds max_chunk"):
+        seq(torch.randn(1, 1, 5, 16))
+
+
+def test_hierarchical_planner_known_answer_additive_dynamics_and_goal_anchoring():
+    # Exact additive dynamics at both levels: s_{t+1} = s_t + a_t, with identity upper encoder and
+    # stride=2. Level 2 plans 2 macro-steps (horizon=2) from start=(0,0) to goal=(4, -2), producing
+    # an intermediate subgoal near (2, -1); Level 1 plans 2 primitive steps summing to that subgoal.
+    class _LinearLevel(torch.nn.Module):
+        def __init__(self, stride: int = 1):
+            super().__init__()
+            self.history_size = 1
+            self.embed_dim = 2
+            self.action_dim = 2
+            self.temporal_stride = stride
+            self.temporal_window_size = 1
+            self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+        def encode_pixels(self, pixels: torch.Tensor) -> torch.Tensor:
+            return pixels[:, :, 0, 0, :2]
+
+        def encode_states(self, lower_emb: torch.Tensor, *, stride: int | None = None) -> torch.Tensor:
+            s = self.temporal_stride if stride is None else int(stride)
+            return lower_emb[:, ::s]
+
+        def encode_actions(self, actions: torch.Tensor) -> torch.Tensor:
+            return actions
+
+        def predict(self, emb: torch.Tensor, act_emb: torch.Tensor) -> torch.Tensor:
+            return emb + act_emb
+
+        def get_latent_action_queue(self) -> torch.Tensor | None:
+            return None
+
+    # Subclass HJEPAWorldModel lightly with exact additive levels so we test exact numerical targets.
+    class _ExactHJEPA(HJEPAWorldModel):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+            self.level1 = _LinearLevel(stride=1)
+            self.upper_levels = torch.nn.ModuleList([_LinearLevel(stride=2)])
+
+    model = _ExactHJEPA()
+    start = torch.zeros(1, 1, 3, 2, 2)
+    goal = torch.zeros(1, 1, 3, 2, 2)
+    goal[0, 0, 0, 0, 0] = 4.0
+    goal[0, 0, 0, 0, 1] = -2.0
+
+    # With upper_horizon=1 (skipped) or cost_level=2: Level 1 must sum its 2 actions to (4, -2).
+    planner_direct = HierarchicalPlanner(
+        model, horizon=2, upper_horizon=2, num_samples=2, n_steps=80, lr=0.2, cost_level=2, seed=0
+    )
+    act_direct = planner_direct.plan(start, goal, action_dim=2)
+    reached_direct = act_direct.sum(dim=1)  # (1, 2)
+    assert torch.allclose(reached_direct, torch.tensor([[4.0, -2.0]]), atol=5e-2)
+
+    # Full 2-level hierarchical planning with upper_horizon=2, num_subgoals=1:
+    # Level 2 optimizes 2 steps from (0, 0) to (4, -2); Level 1 reaches Level 2's first waypoint.
+    planner_h = HierarchicalPlanner(
+        model, horizon=2, upper_horizon=2, num_samples=4, n_steps=80, lr=0.2, seed=0
+    )
+    act_h = planner_h.plan(start, goal, action_dim=2)
+    # Two-step Level-1 displacement moves clearly along the direction toward (4, -2).
+    disp = act_h.sum(dim=1)[0]
+    assert disp[0] > 0.5 and disp[1] < -0.25
+
+    # Goal anchoring: even when Level 2 runs 0 GD steps (its own rollout stays at (0, 0)),
+    # num_subgoals == upper_horizon (2) anchors the final subgoal to the true goal (4, -2),
+    # so 4 Level-1 steps (stride=2 -> 2 upper steps) must still land on (4, -2).
+    planner_anchor = HierarchicalPlanner(
+        model, horizon=4, upper_horizon=2, num_subgoals=2, cost_last_n=1,
+        num_samples=1, n_steps=[100, 0], lr=0.2, seed=0,
+    )
+    act_anchor = planner_anchor.plan(start, goal, action_dim=2)
+    assert torch.allclose(act_anchor.sum(dim=1), torch.tensor([[4.0, -2.0]]), atol=5e-2)

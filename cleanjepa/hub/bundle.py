@@ -38,6 +38,7 @@ from cleanjepa.models import (
     ACPredictor,
     ARPredictor,
     FrozenDINOv2Encoder,
+    HJEPAWorldModel,
     JEPAWorldModel,
     LeWAM,
     MaskedPredictor,
@@ -108,7 +109,7 @@ def _infer_kind(model: nn.Module, config: Any, kind: str | None) -> str:
         if kind not in VALID_KINDS:
             raise ValueError(f"Unknown model kind {kind!r}; expected one of {VALID_KINDS}.")
         return kind
-    if isinstance(model, (JEPAWorldModel, LeWAM)):
+    if isinstance(model, (JEPAWorldModel, LeWAM, HJEPAWorldModel)):
         return "world_model"
     if isinstance(model, (ViTEncoder, VideoViTEncoder, FrozenDINOv2Encoder)):
         return "encoder"

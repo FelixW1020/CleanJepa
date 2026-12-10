@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+from cleanjepa.models.hjepa import HJEPAWorldModel
 from cleanjepa.models.jepa import JEPAWorldModel
 from cleanjepa.planners.cem import CEMSolver
 from cleanjepa.planners.direct import DirectPlanner
 from cleanjepa.planners.grad import GradientPlanner
+from cleanjepa.planners.hjepa import (
+    HierarchicalPlanner,
+    decreasing_horizon_schedule,
+    hierarchical_horizon_schedules,
+)
 from cleanjepa.planners.lewam import LeWAMPlanner
 from cleanjepa.planners.mpc import MPCPolicy
 from cleanjepa.planners.mppi import MPPISolver
@@ -13,17 +19,20 @@ __all__ = [
     "CEMSolver",
     "DirectPlanner",
     "GradientPlanner",
+    "HierarchicalPlanner",
     "LeWAMPlanner",
     "MPCPolicy",
     "MPPISolver",
     "PlayWMPlanner",
     "build_planner",
+    "decreasing_horizon_schedule",
+    "hierarchical_horizon_schedules",
 ]
 
 
 def build_planner(
     name: str,
-    model: JEPAWorldModel,
+    model: JEPAWorldModel | HJEPAWorldModel,
     horizon: int,
     num_samples: int,
     n_steps: int,
@@ -36,8 +45,11 @@ def build_planner(
     playwm_hold: int = 1,
     playwm_score: str = "final",
     seed: int = 0,
-) -> CEMSolver | MPPISolver | GradientPlanner | DirectPlanner | PlayWMPlanner:
-    """Build a planner by name (`cem` | `mppi` | `grad` | `direct` | `playwm`) with the evaluation recipes' settings.
+    upper_horizon: int | None = None,
+    cost_level: int | None = None,
+    action_cost_weight: float = 0.0,
+) -> CEMSolver | MPPISolver | GradientPlanner | DirectPlanner | PlayWMPlanner | HierarchicalPlanner:
+    """Build a planner by name (`cem` | `mppi` | `grad` | `direct` | `playwm` | `hjepa`) with the evaluation recipes' settings.
 
     Args:
         name: Planner name.
@@ -75,5 +87,10 @@ def build_planner(
         return PlayWMPlanner(
             model, horizon=horizon, num_samples=num_samples, sigma=playwm_sigma, hold=playwm_hold,
             score=playwm_score, max_batch=max_batch, amp=amp, seed=seed,
+        )  # fmt: skip
+    if name == "hjepa":
+        return HierarchicalPlanner(
+            model, horizon=horizon, upper_horizon=upper_horizon, num_samples=num_samples, n_steps=n_steps,
+            cost_level=cost_level, action_cost_weight=action_cost_weight, amp=amp, seed=seed,
         )  # fmt: skip
     raise ValueError(f"Unknown planner={name!r}")

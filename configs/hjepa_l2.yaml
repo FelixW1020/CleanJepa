@@ -1,0 +1,70 @@
+# H-JEPA (2 levels): end-to-end hierarchical JEPA world model on Push-T
+# (Zhang et al., "H-JEPA: End-to-End Learning of Hierarchical World Models for Visual Planning",
+# arXiv:2610.06805).
+# Run: python recipes/train_hjepa.py --config configs/hjepa_l2.yaml --data /path/to/pusht_c1.h5
+#      python recipes/eval_plan.py --env pusht --ckpt runs/hjepa_l2/epoch_10.pt --data /path/to/pusht_c1.h5 --planner hjepa
+preset: hjepa
+encoder: vit
+img_size: 224
+patch_size: 14
+embed_dim: 192
+enc_depth: 12
+enc_heads: 3
+history_size: 3
+head: direct
+pred_depth: 4
+pred_heads: 8
+pred_mlp_dim: 1024
+projector_hidden: 2048
+projector_act: gelu
+
+# Hierarchy (levels 2..N)
+num_levels: 2
+strides: [2]
+windows: [1]
+upper_embed_dim: 192
+upper_action_dim: 4
+upper_history_size: 3
+upper_encoder: latent_mlp
+upper_encoder_hidden: 384
+upper_encoder_final_ln: false
+upper_pred_depth: 6
+upper_pred_heads: 16
+upper_pred_mlp_dim: 2048
+action_encoder_dim: 64
+action_encoder_heads: 2
+action_encoder_layers: 1
+action_queue_size: 4000
+rollout_steps: 1
+rollout_weight: 1.0
+
+# Objectives
+reg: sigreg
+reg_weight: 0.09
+upper_reg: sigreg
+upper_reg_weight: 0.09
+sigreg_quadrature: trapezoid
+
+# Optimization
+epochs: 10
+batch_size: 128
+lr: 5.0e-5
+upper_lr: 1.0e-5
+weight_decay: 1.0e-3
+grad_clip: 1.0
+grad_clip_per_level: false
+
+# Data & system
+frameskip: 5
+val_fraction: 0.1
+val_split_seed: 0
+val_group_key: ""
+val_batches: 20
+num_workers: 4
+amp: none
+compile: none
+seed: 42
+deterministic: false
+save_dir: runs/hjepa_l2
+log_every: 50
+keep_last: 0

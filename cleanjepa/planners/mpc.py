@@ -12,6 +12,7 @@ import time
 import torch
 
 from cleanjepa.accel import gpu_normalize_pixels, synchronize
+from cleanjepa.planners.hjepa import HierarchicalPlanner
 from cleanjepa.planners.lewam import LeWAMPlanner
 
 
@@ -59,6 +60,7 @@ class MPCPolicy:
         rest_action: torch.Tensor | None = None,
         goal_steps: int | None = None,
         warm_start: bool = False,
+        eval_budget: int | None = None,
     ):
         if history_size > 1 and action_block != 1:
             raise ValueError(f"A frame history (history_size={history_size}) needs action_block 1, got {action_block}")
@@ -75,6 +77,7 @@ class MPCPolicy:
         rest = torch.zeros_like(self.mean) if rest_action is None else rest_action.float().to(self.device)
         self.rest = (rest - self.mean) / self.std  # (A,) normalized
         self.warm_start = warm_start
+        self.eval_budget = eval_budget
         self.next_init: torch.Tensor | None = None  # (B, unfilled steps, A) carried plan tail
         self.goal_px: torch.Tensor | None = None  # (B, 1, C, h, w) normalized goal frames
         self.frames: torch.Tensor | None = None  # (B, H, C, h, w) normalized history, oldest first
@@ -132,6 +135,9 @@ class MPCPolicy:
                 extra["history_pad"] = torch.arange(H, device=self.device) < (H - real)[:, None]  # (n, H)
                 if self.goal_steps is not None:
                     extra["steps_to_goal"] = (self.goal_steps - moves).clamp(min=1).float()
+            elif isinstance(self.planner, HierarchicalPlanner) and self.eval_budget is not None:
+                extra["steps_taken"] = int(self.raw_steps[need[0]].item())
+                extra["eval_budget"] = int(self.eval_budget)
             synchronize(self.device)
             t0 = time.perf_counter()
             plan = self.planner.plan(self.frames[need], self.goal_px[need], action_dim=self.action_block * A, **extra)

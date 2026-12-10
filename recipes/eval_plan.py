@@ -79,8 +79,14 @@ import torch
 from cleanjepa import file_fingerprint, import_encoder_modules, pick_device
 from cleanjepa.checkpoint import load_world_model
 from cleanjepa.data import episode_groups, resolve_data, split_episodes
-from cleanjepa.models import LeWAM
-from cleanjepa.planners import CEMSolver, LeWAMPlanner, MPCPolicy, build_planner
+from cleanjepa.models import HJEPAWorldModel, LeWAM
+from cleanjepa.planners import (
+    CEMSolver,
+    HierarchicalPlanner,
+    LeWAMPlanner,
+    MPCPolicy,
+    build_planner,
+)
 from cleanjepa.results import make_result, write_result
 from cleanjepa.worlds import (
     Grid9PlanningWorld,
@@ -125,7 +131,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--encoder-module", action="append", default=[], metavar="MODULE",
         help="Import MODULE before building the model, for an encoder it registers with register_encoder (repeatable).",
     )  # fmt: skip
-    p.add_argument("--planner", choices=["cem", "mppi", "grad", "direct", "lewam", "playwm"], default="cem")
+    p.add_argument("--planner", choices=["cem", "mppi", "grad", "direct", "lewam", "playwm", "hjepa"], default="cem")
     p.add_argument("--num-eval", type=int, default=None, help="Number of tasks (toy: 100, otherwise 50).")
     p.add_argument("--horizon", type=int, default=None, help="Planned model steps (toy: --reach-steps, Grid9: 8, swm: 5).")
     p.add_argument("--budget", type=int, default=None, help="Executed steps per task (toy: 2 * --reach-steps, Grid9: 25, swm: 50).")
@@ -144,6 +150,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--playwm-hold", type=int, default=1, help="playwm: steps each noise draw is held.")
     p.add_argument("--playwm-score", choices=["final", "min"], default="final",
                    help="playwm: score candidates by final step or min steps over horizon.")  # fmt: skip
+    p.add_argument("--upper-horizon", type=int, default=None, help="hjepa: planning horizon for levels 2..N.")
+    p.add_argument("--cost-level", type=int, default=None, help="hjepa: Level-1 cost-ladder projection target level.")
+    p.add_argument("--action-cost-weight", type=float, default=0.0, help="hjepa: cross-level macro-action MSE weight.")
     p.add_argument("--seed", type=int, default=None, help="Seeds the tasks and the planner (swm: 42, otherwise 0).")
     p.add_argument("--device", type=str, default="auto", help="auto (CUDA, then MPS, then CPU), cpu, mps, or cuda.")
     p.add_argument("--out", type=str, default=None, help="Optional cleanjepa.result/v1 JSON output path.")
@@ -274,6 +283,8 @@ def model_action_dim(model: torch.nn.Module) -> int:
     """Action dimension of one model step: frameskip x raw action dim."""
     if isinstance(model, LeWAM):
         return model.frameskip * model.action_raw_dim
+    if isinstance(model, HJEPAWorldModel):
+        return model.level1.action_encoder.net[0].in_features
     return model.action_encoder.net[0].in_features
 
 
@@ -290,10 +301,21 @@ def check_compatible(cfg: dict, model: torch.nn.Module, world: PlanningWorld) ->
         )
 
 
-def make_planner(args: argparse.Namespace, model: torch.nn.Module, cfg: dict, device: torch.device) -> object:
+def make_planner(
+    args: argparse.Namespace,
+    model: torch.nn.Module,
+    cfg: dict,
+    device: torch.device,
+    *,
+    receding_horizon: int = 1,
+    action_block: int = 1,
+) -> object:
     lewam = isinstance(model, LeWAM)
+    hjepa = isinstance(model, HJEPAWorldModel)
     if args.planner == "lewam" and not lewam:
         raise SystemExit("--planner lewam needs a train_lewam.py checkpoint.")
+    if args.planner == "hjepa" and not hjepa:
+        raise SystemExit("--planner hjepa needs a train_hjepa.py checkpoint.")
     if args.planner == "direct" and getattr(model, "intent_actor", None) is None:
         raise SystemExit("--planner direct needs a train_wm.py --intact checkpoint.")
     if args.planner == "playwm" and getattr(model, "goal_critic", None) is None:
@@ -306,6 +328,21 @@ def make_planner(args: argparse.Namespace, model: torch.nn.Module, cfg: dict, de
         flow_rng = torch.Generator(device=device).manual_seed(args.seed)
         return LeWAMPlanner(model, horizon=args.horizon, num_proposals=args.num_proposals, grad_steps=args.n_steps,
                             trust_region=args.grad_tr, h_max=cfg["h_max"], generator=flow_rng)  # fmt: skip
+    if args.planner == "hjepa":
+        return HierarchicalPlanner(
+            model,
+            horizon=args.horizon,
+            upper_horizon=args.upper_horizon,
+            num_samples=args.num_samples,
+            n_steps=args.n_steps,
+            var_scale=args.var_scale,
+            cost_level=args.cost_level,
+            action_cost_weight=args.action_cost_weight,
+            receding_horizon=receding_horizon,
+            action_block=action_block,
+            amp=args.amp,
+            seed=args.seed,
+        )
     if args.planner == "cem":
         return CEMSolver(model, horizon=args.horizon, num_samples=args.num_samples, topk=args.topk,
                          n_steps=args.n_steps, var_scale=args.var_scale, max_batch=args.max_batch, amp=args.amp)  # fmt: skip
@@ -330,6 +367,12 @@ def main(argv: list[str] | None = None) -> None:
         config.update(num_proposals=args.num_proposals, grad_tr=args.grad_tr)
     if args.planner == "playwm":
         config["playwm"] = {"sigma": args.playwm_sigma, "hold": args.playwm_hold, "score": args.playwm_score}
+    if args.planner == "hjepa":
+        config["hjepa"] = {
+            "upper_horizon": args.upper_horizon,
+            "cost_level": args.cost_level,
+            "action_cost_weight": args.action_cost_weight,
+        }
 
     device = model = cfg = action_stats = None  # Without --ckpt only the baselines run.
     if args.ckpt is None:
@@ -371,10 +414,14 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit("The checkpoint has no action_stats, so planned actions cannot be mapped to the world's units.")
         torch.manual_seed(args.seed)
         policy = MPCPolicy(
-            make_planner(args, model, cfg, device), action_stats["mean"], action_stats["std"], cfg["img_size"], device,
+            make_planner(
+                args, model, cfg, device,
+                receding_horizon=world.receding_horizon, action_block=world.action_block,
+            ),
+            action_stats["mean"], action_stats["std"], cfg["img_size"], device,
             history_size=model.history_size if world.use_history else 1, action_block=world.action_block,
             receding_horizon=world.receding_horizon, rest_action=world.rest_action, goal_steps=world.goal_steps,
-            warm_start=args.warm_start,
+            warm_start=args.warm_start, eval_budget=args.budget,
         )  # fmt: skip
         out = world.rollout(policy, args.budget)
         metrics["success_rate"] = out["success"].float().mean().item()

@@ -10,6 +10,13 @@ from cleanjepa.models.encoders import (
     register_encoder,
 )
 from cleanjepa.models.frozen_eyes import FrozenEyesAdapter
+from cleanjepa.models.hjepa import (
+    HierarchicalLevel,
+    HJEPAWorldModel,
+    LatentMLPEncoder,
+    SequenceActionEncoder,
+    hjepa_level_losses,
+)
 from cleanjepa.models.intact import IntentActionActor, construct_intents, intent_action_loss
 from cleanjepa.models.jepa import JEPAWorldModel
 from cleanjepa.models.lewam import LeWAM
@@ -49,12 +56,16 @@ __all__ = [
     "FrozenDINOv2Encoder",
     "FrozenEyesAdapter",
     "GoalValueCritic",
+    "HierarchicalLevel",
+    "HJEPAWorldModel",
     "IntentActionActor",
     "JEPAWorldModel",
+    "LatentMLPEncoder",
     "LeWAM",
     "MaskedPredictor",
     "MLPProjector",
     "PREDICTORS",
+    "SequenceActionEncoder",
     "SplitProjector",
     "TokenPredictor",
     "VideoViTEncoder",
@@ -70,6 +81,7 @@ __all__ = [
     "awr_proposer_loss",
     "construct_intents",
     "gcivl_loss",
+    "hjepa_level_losses",
     "intent_action_loss",
     "playwm_heads_loss",
     "sample_hindsight_goals",
