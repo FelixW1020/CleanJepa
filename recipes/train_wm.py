@@ -247,10 +247,13 @@ from cleanjepa.configs.wm import (
 )
 from cleanjepa.configs.wm import parse_wm_args as parse_args
 from cleanjepa.data import (
+    FrozenFeatureDataset,
     HDF5PairDataset,
     HDF5TrajectoryDataset,
     PairEpochSampler,
+    build_frozen_feature_cache,
     episode_groups,
+    frozen_cache_key,
     resolve_data,
     split_episodes,
 )
@@ -306,10 +309,11 @@ class WorldModelStep(nn.Module):
 
     def forward(
         self,
-        pixels: torch.Tensor,
+        pixels: torch.Tensor | None,
         actions: torch.Tensor,
         prev_action: torch.Tensor | None = None,
         pair_pixels: torch.Tensor | None = None,
+        features: torch.Tensor | None = None,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -318,15 +322,21 @@ class WorldModelStep(nn.Module):
         torch.Tensor | None,
         torch.Tensor | None,
     ]:
-        """(B, T, C, H, W), (B, T, A), optional (B, A), optional (B, C, H, W) -> encoder features
-        (B, T, ...), embeddings (B, T, ...), predictions (B, history_size, ...), the INTACT loss and
-        stats (or None), the embeddings (B, 1, D) of SplitJEPA's matched frames (or None), and the
-        autoregressive rollout (B, 1 + rollout_steps, D) or None.
+        """(B, T, C, H, W), (B, T, A), optional (B, A), optional (B, C, H, W), optional cached
+        features (B, T, m) -> encoder features (B, T, ...), embeddings (B, T, ...), predictions
+        (B, history_size, ...), the INTACT loss and stats (or None), the embeddings (B, 1, D) of
+        SplitJEPA's matched frames (or None), and the autoregressive rollout
+        (B, 1 + rollout_steps, D) or None.
 
         The actor, rollout, and matched frames run here, inside forward, so that DDP synchronizes
         their gradients too."""
         pair_emb = None
-        if pair_pixels is None:
+        if features is not None:
+            if pair_pixels is not None:
+                raise ValueError("cached Frozen Eyes features cannot be combined with SplitJEPA pairs.")
+            feat = features
+            emb = self.model.encode_cached_features(features)
+        elif pair_pixels is None:
             feat, emb = self.model.encode_features(pixels)
         else:
             # One encoder call for the window and its matched frames, so the projector's BatchNorm
@@ -606,6 +616,27 @@ def main() -> None:
         predictor_head=args.predictor_head,
     ).to(device)
 
+    if args.frozen_cache_dir:
+        # Cache the readout, not the adapter state: adapter/predictor settings can change without
+        # invalidating the encoder features.
+        cache_key = frozen_cache_key(
+            model, data_fingerprint, train_eps, len(dataset), hdf5["num_steps"], vars(args)
+        )
+        if main_rank:
+            build_frozen_feature_cache(
+                model, dataset, args.frozen_cache_dir, cache_key,
+                batch_size=min(args.batch_size, 32), num_workers=args.num_workers,
+                device=device, log_every=50,
+            )  # fmt: skip
+        if world_size > 1:
+            dist.barrier()
+        dataset = FrozenFeatureDataset(dataset, args.frozen_cache_dir, cache_key)
+        loader = make_train_loader(
+            dataset, rank_batch, rank, world_size, shuffle_rng, args.num_workers,
+            device.type == "cuda", args.splitjepa,
+        )  # fmt: skip
+        sampler = loader.sampler
+
     if args.reg == "sigreg":
         reg_fn = SIGReg(token_mode=args.sigreg_token_mode, quadrature=args.sigreg_quadrature).to(device)
     elif args.reg == "rdmreg":
@@ -741,10 +772,16 @@ def main() -> None:
         last_actions: torch.Tensor | None = None
 
         for step, batch in enumerate(loader, start=1):
-            pixels = batch["pixels"].to(device, non_blocking=True)
-            if pixels.dtype == torch.uint8:
-                # HDF5 frames arrive as uint8 on CUDA (normalized here) or already normalized on CPU.
-                pixels = gpu_normalize_pixels(pixels, img_size=img_size)
+            features = batch.get("features")
+            if features is not None:
+                features = features.to(device, non_blocking=True)
+            need_pixels = features is None or dsreg_head is not None or step == len(loader)
+            pixels: torch.Tensor | None = None
+            if need_pixels:
+                pixels = batch["pixels"].to(device, non_blocking=True)
+                if pixels.dtype == torch.uint8:
+                    # HDF5 frames arrive as uint8 on CUDA (normalized here) or already normalized on CPU.
+                    pixels = gpu_normalize_pixels(pixels, img_size=img_size)
             actions = batch["action"].to(device, non_blocking=True)
             last_pixels, last_actions = pixels, actions
 
@@ -755,7 +792,9 @@ def main() -> None:
                     pair_pixels = batch["pair_pixels"].to(device, non_blocking=True)
                     if pair_pixels.dtype == torch.uint8:
                         pair_pixels = gpu_normalize_pixels(pair_pixels, img_size=img_size)
-                feat, emb, pred_emb, intact, pair_emb, rollout = step_module(pixels, actions, prev_action, pair_pixels)
+                feat, emb, pred_emb, intact, pair_emb, rollout = step_module(
+                    pixels, actions, prev_action, pair_pixels, features
+                )
                 pred_loss = (pred_emb.float() - emb[:, 1 : args.history_size + 1].float()).pow(2).mean()
                 # Regularizers measure spread across the batch, so they see the global batch: with
                 # all_gather_with_grad and DDP's gradient averaging this matches single-GPU training.
