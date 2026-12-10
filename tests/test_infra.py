@@ -175,6 +175,8 @@ def test_public_api_exports_resolve():
         "latent_diagnostics", "effective_rank", "rollout_mse",
         "make_result", "write_result", "load_results", "summarize", "build_world_model", "load_world_model",
         "HDF5TrajectoryDataset", "resolve_data", "split_episodes", "Grid9World", "eval_mode",
+        "FP8_RECIPES", "apply_fp8", "default_fp8_module_filter",
+        "MaskedPredictor", "build_image_dataset", "LARS", "load_encoder_checkpoint",
     }  # fmt: skip
     assert expected <= set(cleanjepa.__all__)
 

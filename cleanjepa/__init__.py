@@ -48,6 +48,7 @@ from cleanjepa.data import (
     HDF5VideoClipDataset,
     SyntheticVideoDataset,
     VideoClipDataset,
+    build_image_dataset,
     build_video_dataset,
     episode_groups,
     gpu_video_random_resized_crop,
@@ -132,6 +133,7 @@ from cleanjepa.models import (
     JEPAWorldModel,
     LatentMLPEncoder,
     LeWAM,
+    MaskedPredictor,
     MLPProjector,
     SequenceActionEncoder,
     SplitProjector,
@@ -156,6 +158,7 @@ from cleanjepa.models.multimodal import (
 
 # Optimizers & schedules
 from cleanjepa.optim import (
+    LARS,
     Muon,
     MuonWithAuxAdam,
     apply_lr_wd,
@@ -193,6 +196,7 @@ from cleanjepa.probes import (
     extract_token_features,
     knn_evaluate,
     linear_probe_evaluate,
+    load_encoder_checkpoint,
     train_dense_probe,
 )
 
@@ -224,9 +228,12 @@ from cleanjepa.retrieval import (
 
 # Systems scaling & kernels
 from cleanjepa.systems import (
+    FP8_RECIPES,
     HAS_TRITON,
     apply_activation_checkpointing,
+    apply_fp8,
     apply_fsdp2,
+    default_fp8_module_filter,
     fused_apply_rope,
     fused_apply_rope_qk,
     fused_rdmreg_loss,
@@ -285,6 +292,7 @@ __all__ = [
     "SyntheticVideoTextDataset",
     "VideoClipDataset",
     "VideoTextDataset",
+    "build_image_dataset",
     "build_multimodal_dataset",
     "build_video_dataset",
     "episode_groups",
@@ -347,6 +355,7 @@ __all__ = [
     "JEPAWorldModel",
     "LatentMLPEncoder",
     "LeWAM",
+    "MaskedPredictor",
     "MLPProjector",
     "MultimodalJEPA",
     "SequenceActionEncoder",
@@ -365,6 +374,7 @@ __all__ = [
     "register_encoder",
     "register_predictor",
     # Optimizers & schedules
+    "LARS",
     "Muon",
     "MuonWithAuxAdam",
     "apply_lr_wd",
@@ -396,6 +406,7 @@ __all__ = [
     "extract_token_features",
     "knn_evaluate",
     "linear_probe_evaluate",
+    "load_encoder_checkpoint",
     "train_dense_probe",
     # Provenance
     "file_fingerprint",
@@ -420,9 +431,12 @@ __all__ = [
     "retrieval_evaluate",
     "zeroshot_evaluate",
     # Systems scaling & kernels
+    "FP8_RECIPES",
     "HAS_TRITON",
     "apply_activation_checkpointing",
+    "apply_fp8",
     "apply_fsdp2",
+    "default_fp8_module_filter",
     "fused_apply_rope",
     "fused_apply_rope_qk",
     "fused_rdmreg_loss",
